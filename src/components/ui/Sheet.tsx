@@ -1,4 +1,5 @@
 import {
+  animate,
   AnimatePresence,
   motion,
   useDragControls,
@@ -14,7 +15,7 @@ import './Sheet.css'
  * 底部弹层：
  * - 仅顶部拖拽把手与标题栏触发下拉关闭（dragListener={false} + useDragControls），
  *   彻底避免吞掉内部滚动与子元素拖拽（如排序手柄）。
- * - 下拉时遮罩透明度实时跟手联动，松手平滑关闭或回位。
+ * - 遮罩入退场层与手势跟手层解耦，避免下拉关闭时遮罩反向拉黑。
  */
 export function Sheet({
   open,
@@ -36,10 +37,13 @@ export function Sheet({
   const reduced = useReducedMotion()
   const dragControls = useDragControls()
   const dragY = useMotionValue(0)
-  const scrimOpacity = useTransform(dragY, [0, 320], [1, 0.25])
+  const scrimDragOpacity = useTransform(dragY, [0, 320], [1, 0.2])
 
   useEffect(() => {
-    if (open) dragY.set(0)
+    if (open) {
+      dragY.stop()
+      dragY.set(0)
+    }
   }, [open, dragY])
 
   useEffect(() => {
@@ -57,14 +61,17 @@ export function Sheet({
   return (
     <AnimatePresence>
       {open && (
-        <>
+        <motion.div
+          key="sheet-root"
+          style={{ position: 'fixed', inset: 0, zIndex }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.22, ease: EASE_APPLE }}
+        >
           <motion.div
             className="sheet__scrim"
-            style={{ zIndex, opacity: reduced ? 1 : scrimOpacity }}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.24, ease: EASE_APPLE }}
+            style={{ zIndex, opacity: reduced ? 1 : scrimDragOpacity }}
             onClick={onClose}
           />
           <motion.div
@@ -80,11 +87,14 @@ export function Sheet({
             drag={reduced ? false : 'y'}
             dragListener={false}
             dragControls={dragControls}
-            dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0.04, bottom: 0.55 }}
+            dragConstraints={{ top: 0, bottom: 500 }}
+            dragElastic={{ top: 0.04, bottom: 0.2 }}
+            dragMomentum={false}
             onDragEnd={(_, info) => {
-              if (info.offset.y > 110 || info.velocity.y > 750) {
+              if (info.offset.y > 110 || info.velocity.y > 720) {
                 onClose()
+              } else {
+                void animate(dragY, 0, SPRING)
               }
             }}
           >
@@ -92,7 +102,6 @@ export function Sheet({
               className="sheet__drag-zone"
               onPointerDown={(e) => {
                 if (reduced) return
-                // 点到取消/保存按钮时不抢占点击事件
                 if ((e.target as HTMLElement).closest('button')) return
                 dragControls.start(e)
               }}
@@ -112,7 +121,7 @@ export function Sheet({
             </div>
             <div className="sheet__body">{children}</div>
           </motion.div>
-        </>
+        </motion.div>
       )}
     </AnimatePresence>
   )

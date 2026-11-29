@@ -1,4 +1,5 @@
 import {
+  animate,
   AnimatePresence,
   motion,
   useMotionValue,
@@ -45,7 +46,6 @@ export function CardDetail({
   onPinTop,
 }: {
   card: Card | null
-  /** 被点击卡片的原始屏幕坐标，用于纯 GPU 原位抽出动画 */
   originRect?: CardOriginRect | null
   isTop?: boolean
   revealByDefault?: boolean
@@ -63,21 +63,21 @@ export function CardDetail({
   const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copiedValue = useRef<string | null>(null)
   const draggingRef = useRef(false)
+  const closingByDragRef = useRef(false)
   const cardSlotRef = useRef<HTMLDivElement>(null)
 
-  // 原位抽出：纯 GPU 坐标差（x, y, scale），零重排、不与 3D 翻面冲突
   const [entryDelta, setEntryDelta] = useState<{
     x: number
     y: number
     scale: number
   } | null>(null)
 
-  // 手势下拉跟手联动（全部运行在 GPU 合成层，0 React re-render）
+  // 手势驱动层专用 MotionValue（与外层 initial/animate/exit 彻底解耦，绝不互抢）
   const dragY = useMotionValue(0)
-  const dragScale = useTransform(dragY, [0, 260], [1, 0.91])
-  const chromeOpacity = useTransform(dragY, [0, 140], [1, 0])
-  const chromeShiftY = useTransform(dragY, [0, 140], [0, 24])
-  const scrimOpacity = useTransform(dragY, [0, 280], [1, 0.16])
+  const dragScale = useTransform(dragY, [0, 260], [1, 0.9])
+  const chromeOpacity = useTransform(dragY, [0, 120], [1, 0])
+  const chromeShiftY = useTransform(dragY, [0, 120], [0, 20])
+  const scrimDragOpacity = useTransform(dragY, [0, 240], [1, 0])
 
   // 轻触卡面微倾（±4.2°）与动态高光跟随
   const rawTiltX = useMotionValue(0)
@@ -94,20 +94,23 @@ export function CardDetail({
       `radial-gradient(circle at ${gx}% ${gy}%, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.06) 38%, transparent 68%)`,
   )
 
+  const cardId = card?.id ?? null
+
   useEffect(() => {
     setRevealed(revealByDefault)
     setFlipped(false)
     setSheenTick(0)
     setConfirmDelete(false)
-    dragY.set(0)
+    closingByDragRef.current = false
+    if (cardId) {
+      dragY.stop()
+      dragY.set(0)
+    }
     rawTiltX.set(0)
     rawTiltY.set(0)
     glareOpacity.set(0)
-  }, [card?.id, revealByDefault, dragY, rawTiltX, rawTiltY, glareOpacity])
+  }, [cardId, revealByDefault, dragY, rawTiltX, rawTiltY, glareOpacity])
 
-  const cardId = card?.id ?? null
-
-  // 计算点击卡片与详情展示位的几何偏移，首帧从原位丝滑抽出
   useLayoutEffect(() => {
     if (!cardId || reduced || !originRect || !cardSlotRef.current) {
       setEntryDelta(null)
@@ -181,14 +184,14 @@ export function CardDetail({
     card ? copyField('卡号', normalizeDigits(card.secret.fullNumber)) : Promise.resolve()
 
   const toggleFlip = () => {
-    if (draggingRef.current) return
+    if (draggingRef.current || closingByDragRef.current) return
     tapMedium()
     setFlipped((v) => !v)
     setSheenTick((n) => n + 1)
   }
 
   const handleCardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (reduced || draggingRef.current) return
+    if (reduced || draggingRef.current || closingByDragRef.current) return
     if (e.pointerType === 'touch' && e.buttons === 0) return
     const el = cardSlotRef.current
     if (!el) return
@@ -213,34 +216,33 @@ export function CardDetail({
   return (
     <AnimatePresence>
       {card && (
-        <>
+        <motion.div
+          key={card.id}
+          className="detail-overlay"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: EASE_APPLE }}
+        >
+          {/* 内层遮罩仅由手势 scrimDragOpacity 控制，彻底与外层 exit 解耦，绝不反向闪黑 */}
           <motion.div
             className="detail__scrim"
-            style={{ opacity: reduced ? 1 : scrimOpacity }}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.26, ease: EASE_APPLE }}
+            style={{ opacity: reduced ? 1 : scrimDragOpacity }}
             onClick={onClose}
           >
             <motion.div
               className="detail__ambient"
               initial={{ opacity: 0, scale: 0.92 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.42, ease: EASE_APPLE }}
+              transition={{ duration: 0.36, ease: EASE_APPLE }}
               style={{
                 background: `radial-gradient(88% 48% at 50% 17%, ${accentGlow}4d, transparent 74%)`,
               }}
             />
           </motion.div>
 
-          <motion.div
+          <div
             className="detail"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={reduced ? REDUCED : { duration: 0.22, ease: EASE_APPLE }}
             role="dialog"
             aria-modal="true"
             aria-label={`${card.bankName} ${card.nickname}`}
@@ -250,8 +252,7 @@ export function CardDetail({
               style={{ opacity: reduced ? 1 : chromeOpacity }}
               initial={reduced ? undefined : { opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={reduced ? undefined : { opacity: 0, y: -6 }}
-              transition={reduced ? REDUCED : { duration: 0.24, ease: EASE_APPLE }}
+              transition={reduced ? REDUCED : { duration: 0.22, ease: EASE_APPLE }}
             >
               <button className="detail__bar-btn" onClick={onClose}>
                 完成
@@ -261,14 +262,10 @@ export function CardDetail({
               </button>
             </motion.div>
 
-            {/* 纯 GPU 原位抽出 + 下拉全手势联动 */}
+            {/* 外层负责纯 GPU 原位抽出（initial/animate），内层独立负责下拉手势（drag + dragY/dragScale） */}
             <motion.div
               ref={cardSlotRef}
               className="detail__card"
-              style={{
-                y: reduced ? 0 : dragY,
-                scale: reduced ? 1 : dragScale,
-              }}
               initial={
                 reduced
                   ? { opacity: 0 }
@@ -277,151 +274,159 @@ export function CardDetail({
                         x: entryDelta.x,
                         y: entryDelta.y,
                         scale: entryDelta.scale,
-                        opacity: 0.9,
+                        opacity: 0.92,
                       }
-                    : { y: 36, scale: 0.93, opacity: 0 }
+                    : { y: 32, scale: 0.94, opacity: 0 }
               }
               animate={{ x: 0, y: 0, scale: 1, opacity: 1 }}
-              exit={
-                reduced
-                  ? { opacity: 0 }
-                  : { y: 48, scale: 0.92, opacity: 0 }
-              }
               transition={reduced ? REDUCED : SPRING_CARD_EXTRACT}
-              drag={reduced ? false : 'y'}
-              dragConstraints={{ top: 0, bottom: 0 }}
-              dragElastic={{ top: 0.06, bottom: 0.58 }}
-              dragSnapToOrigin
-              onDragStart={() => {
-                draggingRef.current = true
-                resetCardTilt()
-              }}
-              onDragEnd={(_, info) => {
-                setTimeout(() => {
-                  draggingRef.current = false
-                }, 60)
-                if (info.offset.y > 115 || info.velocity.y > 750) {
-                  tapLight()
-                  onClose()
-                }
-              }}
-              onPointerDown={handleCardPointerMove}
-              onPointerMove={handleCardPointerMove}
-              onPointerUp={resetCardTilt}
-              onPointerCancel={resetCardTilt}
-              onPointerLeave={resetCardTilt}
-              onClick={toggleFlip}
             >
-              {/* 轻触微倾舞台 + 翻面瞬时抬升 */}
               <motion.div
-                className="detail__card-stage"
-                style={
-                  reduced
-                    ? undefined
-                    : {
-                        perspective: 1400,
-                        rotateX: tiltX,
-                        rotateY: tiltY,
-                        transformStyle: 'preserve-3d',
-                      }
-                }
-                animate={
-                  sheenTick > 0 && !reduced
-                    ? { scale: [1, 1.036, 1] }
-                    : { scale: 1 }
-                }
-                key={`lift-${sheenTick}`}
-                transition={{ duration: 0.48, ease: EASE_APPLE }}
+                style={{
+                  y: reduced ? 0 : dragY,
+                  scale: reduced ? 1 : dragScale,
+                }}
+                drag={reduced ? false : 'y'}
+                dragConstraints={{ top: 0, bottom: 320 }}
+                dragElastic={{ top: 0.06, bottom: 0.2 }}
+                dragMomentum={false}
+                onDragStart={() => {
+                  draggingRef.current = true
+                  resetCardTilt()
+                }}
+                onDragEnd={(_, info) => {
+                  setTimeout(() => {
+                    draggingRef.current = false
+                  }, 60)
+                  if (info.offset.y > 105 || info.velocity.y > 700) {
+                    // 达阈值后顺势向下滑出，同时遮罩继续降到 0，绝不回弹拉黑！
+                    closingByDragRef.current = true
+                    tapLight()
+                    void animate(dragY, 260, {
+                      duration: 0.18,
+                      ease: EASE_APPLE,
+                    })
+                    onClose()
+                  } else {
+                    // 未达阈值则丝滑弹回原位
+                    void animate(dragY, 0, SPRING_CARD_EXTRACT)
+                  }
+                }}
+                onPointerDown={handleCardPointerMove}
+                onPointerMove={handleCardPointerMove}
+                onPointerUp={resetCardTilt}
+                onPointerCancel={resetCardTilt}
+                onPointerLeave={resetCardTilt}
+                onClick={toggleFlip}
               >
                 <motion.div
-                  animate={{ rotateY: flipped ? 180 : 0 }}
-                  transition={reduced ? REDUCED : SPRING_FLIP}
-                  style={{ transformStyle: 'preserve-3d', position: 'relative' }}
+                  className="detail__card-stage"
+                  style={
+                    reduced
+                      ? undefined
+                      : {
+                          perspective: 1400,
+                          rotateX: tiltX,
+                          rotateY: tiltY,
+                          transformStyle: 'preserve-3d',
+                        }
+                  }
+                  animate={
+                    sheenTick > 0 && !reduced
+                      ? { scale: [1, 1.036, 1] }
+                      : { scale: 1 }
+                  }
+                  key={`lift-${sheenTick}`}
+                  transition={{ duration: 0.48, ease: EASE_APPLE }}
                 >
-                  <div className="detail__card-side" aria-hidden={flipped}>
-                    <CardFace
-                      bankKey={card.bankKey}
-                      bankName={card.bankName}
-                      nickname={card.nickname}
-                      network={card.network}
-                      cardType={card.cardType}
-                      fullNumber={card.secret.fullNumber}
-                      last4={card.last4}
-                      holder={card.secret.holder}
-                      expiry={card.secret.expiry}
-                      revealed={revealed}
-                      side="front"
-                      colorOverride={card.colorOverride}
-                      onCopyField={(label, value) => void copyField(label, value)}
-                    />
-                    {/* 轻触跟随高光 */}
-                    {!reduced && (
-                      <motion.div
-                        className="detail__glare"
-                        style={{ background: glareBg, opacity: glareOpacity }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {/* 翻面金属扫光 */}
-                    {sheenTick > 0 && !reduced && !flipped && (
-                      <span
-                        key={`sheen-f-${sheenTick}`}
-                        className="detail__sheen"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </div>
-                  <div
-                    className="detail__card-side detail__card-side--back"
-                    aria-hidden={!flipped}
+                  <motion.div
+                    animate={{ rotateY: flipped ? 180 : 0 }}
+                    transition={reduced ? REDUCED : SPRING_FLIP}
+                    style={{ transformStyle: 'preserve-3d', position: 'relative' }}
                   >
-                    <CardFace
-                      bankKey={card.bankKey}
-                      bankName={card.bankName}
-                      nickname={card.nickname}
-                      network={card.network}
-                      cardType={card.cardType}
-                      fullNumber={card.secret.fullNumber}
-                      last4={card.last4}
-                      holder={card.secret.holder}
-                      expiry={card.secret.expiry}
-                      cvv={card.secret.cvv}
-                      revealed={revealed}
-                      side="back"
-                      colorOverride={card.colorOverride}
-                      onCopyField={(label, value) => void copyField(label, value)}
-                    />
-                    {!reduced && (
-                      <motion.div
-                        className="detail__glare"
-                        style={{ background: glareBg, opacity: glareOpacity }}
-                        aria-hidden="true"
+                    <div className="detail__card-side" aria-hidden={flipped}>
+                      <CardFace
+                        bankKey={card.bankKey}
+                        bankName={card.bankName}
+                        nickname={card.nickname}
+                        network={card.network}
+                        cardType={card.cardType}
+                        fullNumber={card.secret.fullNumber}
+                        last4={card.last4}
+                        holder={card.secret.holder}
+                        expiry={card.secret.expiry}
+                        revealed={revealed}
+                        side="front"
+                        colorOverride={card.colorOverride}
+                        onCopyField={(label, value) => void copyField(label, value)}
                       />
-                    )}
-                    {sheenTick > 0 && !reduced && flipped && (
-                      <span
-                        key={`sheen-b-${sheenTick}`}
-                        className="detail__sheen"
-                        aria-hidden="true"
+                      {!reduced && (
+                        <motion.div
+                          className="detail__glare"
+                          style={{ background: glareBg, opacity: glareOpacity }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {sheenTick > 0 && !reduced && !flipped && (
+                        <span
+                          key={`sheen-f-${sheenTick}`}
+                          className="detail__sheen"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <div
+                      className="detail__card-side detail__card-side--back"
+                      aria-hidden={!flipped}
+                    >
+                      <CardFace
+                        bankKey={card.bankKey}
+                        bankName={card.bankName}
+                        nickname={card.nickname}
+                        network={card.network}
+                        cardType={card.cardType}
+                        fullNumber={card.secret.fullNumber}
+                        last4={card.last4}
+                        holder={card.secret.holder}
+                        expiry={card.secret.expiry}
+                        cvv={card.secret.cvv}
+                        revealed={revealed}
+                        side="back"
+                        colorOverride={card.colorOverride}
+                        onCopyField={(label, value) => void copyField(label, value)}
                       />
-                    )}
-                  </div>
+                      {!reduced && (
+                        <motion.div
+                          className="detail__glare"
+                          style={{ background: glareBg, opacity: glareOpacity }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {sheenTick > 0 && !reduced && flipped && (
+                        <span
+                          key={`sheen-b-${sheenTick}`}
+                          className="detail__sheen"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  </motion.div>
                 </motion.div>
-              </motion.div>
 
-              <motion.p
-                className="detail__card-tip"
-                style={{ opacity: reduced ? 1 : chromeOpacity }}
-                initial={reduced ? undefined : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.28, delay: 0.12 }}
-              >
-                {flipped
-                  ? '轻点卡面翻回正面 · 点安全码或卡号即可复制'
-                  : revealed
-                    ? '轻点卡面翻看背面 CVV · 点卡面文字即可复制'
-                    : '轻点卡面翻看背面'}
-              </motion.p>
+                <motion.p
+                  className="detail__card-tip"
+                  style={{ opacity: reduced ? 1 : chromeOpacity }}
+                  initial={reduced ? undefined : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.26, delay: 0.1 }}
+                >
+                  {flipped
+                    ? '轻点卡面翻回正面 · 点安全码或卡号即可复制'
+                    : revealed
+                      ? '轻点卡面翻看背面 CVV · 点卡面文字即可复制'
+                      : '轻点卡面翻看背面'}
+                </motion.p>
+              </motion.div>
             </motion.div>
 
             {/* 下方操作栏与明细表：错落入场 + 随卡片下拉实时淡出 */}
@@ -437,9 +442,8 @@ export function CardDetail({
                 className="detail__actions"
                 initial={reduced ? undefined : { opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={reduced ? undefined : { opacity: 0, y: 12 }}
                 transition={
-                  reduced ? REDUCED : { ...TRANSITION_STAGGER, delay: 0.06 }
+                  reduced ? REDUCED : { ...TRANSITION_STAGGER, delay: 0.05 }
                 }
               >
                 <motion.button
@@ -491,11 +495,10 @@ export function CardDetail({
 
               <motion.div
                 className="detail__rows"
-                initial={reduced ? undefined : { opacity: 0, y: 22 }}
+                initial={reduced ? undefined : { opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={reduced ? undefined : { opacity: 0, y: 16 }}
                 transition={
-                  reduced ? REDUCED : { ...TRANSITION_STAGGER, delay: 0.11 }
+                  reduced ? REDUCED : { ...TRANSITION_STAGGER, delay: 0.09 }
                 }
               >
                 <Row label="卡号" onCopy={() => void copyNumber()}>
@@ -585,7 +588,7 @@ export function CardDetail({
                 className="detail__danger-zone"
                 initial={reduced ? undefined : { opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ duration: 0.28, delay: 0.16 }}
+                transition={{ duration: 0.24, delay: 0.14 }}
               >
                 {confirmDelete ? (
                   <>
@@ -621,8 +624,8 @@ export function CardDetail({
                 )}
               </motion.div>
             </motion.div>
-          </motion.div>
-        </>
+          </div>
+        </motion.div>
       )}
     </AnimatePresence>
   )
