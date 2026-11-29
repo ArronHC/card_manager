@@ -7,39 +7,46 @@
   /* 外阴影之上叠两层内阴影：顶缘 1px 高光 + 四周极细描边，模拟卡片切边 */
   box-shadow:
     var(--shadow-card),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-  /* 卡面本身作为 3D 场景的子元素，翻面靠父层 preserve-3d */
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   isolation: isolate;
 }
 
-/* 顶部高光：模拟塑料卡在环境光下的反射 */
+/* 顶部高光 + 细腻磨砂金属质感：模拟实体卡片在环境光下的柔和反射 */
 .card-face::before {
   content: '';
   position: absolute;
   inset: 0;
   background:
     radial-gradient(
-      120% 80% at 12% -10%,
-      rgba(255, 255, 255, 0.28),
-      transparent 55%
+      115% 75% at 14% -8%,
+      rgba(255, 255, 255, 0.26),
+      transparent 56%
     ),
-    linear-gradient(200deg, rgba(255, 255, 255, 0.1), transparent 42%);
+    linear-gradient(195deg, rgba(255, 255, 255, 0.12), transparent 40%),
+    repeating-linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.018) 0px,
+      rgba(255, 255, 255, 0.018) 1px,
+      transparent 1px,
+      transparent 3px
+    );
   pointer-events: none;
   z-index: 1;
 }
 
-/* 底部压暗，让卡片有厚度感 */
+/* 底部压暗 + 极微弱底缘反光，让卡片有实体厚度感 */
 .card-face::after {
   content: '';
   position: absolute;
   inset: 0;
   background: linear-gradient(
     to bottom,
-    transparent 55%,
-    rgba(0, 0, 0, 0.22)
+    transparent 52%,
+    rgba(0, 0, 0, 0.28) 96%,
+    rgba(255, 255, 255, 0.06) 100%
   );
   pointer-events: none;
   z-index: 1;
@@ -59,7 +66,7 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
 }
 
 .card-face__bank {
@@ -84,10 +91,26 @@
 
 .card-face__nickname {
   font-size: clamp(10px, 3.2vw, 12px);
-  opacity: 0.72;
+  opacity: 0.75;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.card-face__top-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-face__header-last4 {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .card-face__badge {
@@ -96,10 +119,15 @@
   font-weight: 600;
   padding: 3px 8px;
   border-radius: var(--r-full);
-  background: rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   white-space: nowrap;
+}
+
+.card-face__emv-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 /* 芯片：金属渐变 + 触点纹路 */
@@ -116,7 +144,6 @@
   flex: none;
 }
 
-/* 横二纵二的触点分隔线 */
 .card-face__chip::before {
   content: '';
   position: absolute;
@@ -133,7 +160,6 @@
       no-repeat;
 }
 
-/* 中央触点垫片 */
 .card-face__chip::after {
   content: '';
   position: absolute;
@@ -146,16 +172,24 @@
   background: linear-gradient(150deg, rgba(255, 255, 255, 0.24), transparent 60%);
 }
 
+.card-face__nfc {
+  opacity: 0.58;
+  flex: none;
+}
+
 .card-face__number {
   font-family: var(--font-mono);
-  font-size: clamp(15px, 5.6vw, 21px);
+  font-size: clamp(15px, 5.4vw, 21px);
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  /* 上暗下亮的双层投影，模拟凸字压印 */
   text-shadow:
     0 1.5px 1px rgba(0, 0, 0, 0.45),
     0 -0.5px 0.5px rgba(255, 255, 255, 0.18);
+}
+
+.card-face__number--back {
+  font-size: clamp(14px, 4.8vw, 18px);
 }
 
 .card-face__bottom {
@@ -169,7 +203,7 @@
   font-size: clamp(10px, 3.2vw, 12px);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  opacity: 0.82;
+  opacity: 0.84;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -185,28 +219,102 @@
 .card-face__expiry {
   font-family: var(--font-mono);
   font-size: clamp(10px, 3.2vw, 12px);
-  opacity: 0.82;
+  opacity: 0.84;
   flex: none;
 }
 
-.card-face__cvv {
-  font-family: var(--font-mono);
-  font-size: clamp(10px, 3.2vw, 12px);
-  opacity: 0.82;
-  flex: none;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
+/* ── 实体卡背面：磁条 + 签名栏 + 高亮 CVV ────────────── */
+.card-face__body--back {
+  padding-top: 0;
 }
 
-.card-face__meta-label {
+.card-face__stripe {
+  height: 20%;
+  margin: 7% calc(-1 * clamp(14px, 5.2%, 22px)) 0;
+  background: linear-gradient(180deg, rgba(8, 8, 12, 0.86), rgba(20, 20, 28, 0.78));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.card-face__sig-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.card-face__sig-strip {
+  flex: 1;
+  min-width: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.86),
+    rgba(255, 255, 255, 0.86) 5px,
+    rgba(235, 238, 244, 0.86) 5px,
+    rgba(235, 238, 244, 0.86) 10px
+  );
+  color: #1f222a;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.card-face__sig-label {
+  font-size: 7px;
+  letter-spacing: 0.1em;
+  opacity: 0.55;
+  font-weight: 700;
+}
+
+.card-face__sig-name {
+  font-size: 11px;
+  font-weight: 600;
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-face__cvv-box,
+.card-face__cvv-box.card-face__copyable {
+  flex: none;
+  min-width: 68px;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #16181f;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+}
+
+.card-face__cvv-caption {
   font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  opacity: 0.65;
+  color: rgba(22, 24, 31, 0.62);
 }
 
-/* 可点击复制的卡面信息：不破坏排版，按压时轻微下陷提示可交互 */
+.card-face__cvv-value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #16181f;
+}
+
+.card-face__back-bank {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  opacity: 0.82;
+}
+
+/* 可点击复制的卡面信息：按压时轻微下陷提示可交互 */
 .card-face__copyable {
   position: relative;
   color: inherit;
@@ -221,11 +329,24 @@
 }
 
 .card-face__copyable:active {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
   transform: scale(0.97);
 }
 
-/* 复制成功时的微光波纹动效 */
+.card-face__cvv-box.card-face__copyable {
+  color: #16181f;
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.card-face__cvv-box.card-face__copyable:active {
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.card-face__cvv-box.card-face__copyable--copied {
+  animation: none;
+  background: #ffffff;
+}
+
 .card-face__copyable--copied {
   animation: copyPulseGlow 550ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
@@ -266,31 +387,4 @@
     opacity: 0;
     transform: scale(1.5);
   }
-}
-
-/* ── 翻面容器 ───────────────────────────────────── */
-.card-flip {
-  position: relative;
-  width: 100%;
-  aspect-ratio: var(--card-aspect);
-  transform-style: preserve-3d;
-  perspective: 1400px;
-}
-
-.card-flip__side {
-  position: absolute;
-  inset: 0;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-}
-
-.card-flip__side--back {
-  transform: rotateY(180deg);
-}
-
-/* 背面的磁条 */
-.card-face--back .card-face__stripe {
-  height: 17%;
-  margin: 8% calc(-1 * clamp(14px, 5.2%, 22px)) 0;
-  background: rgba(0, 0, 0, 0.62);
 }

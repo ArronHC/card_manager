@@ -1,0 +1,52 @@
+.pin-sheet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: var(--sp-2);
+}
+
+.pin-sheet__steps {
+  display: flex;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+}
+
+.pin-sheet__step {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.pin-sheet__step--active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pin-sheet__step--done {
+  color: var(--success);
+}
+
+.pin-sheet__prompt {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.pin-sheet__dots {
+  margin: var(--sp-5) 0 var(--sp-2);
+}
+
+.pin-sheet__error {
+  margin-bottom: var(--sp-4);
+}
+
+.pin-sheet__pad {
+  grid-template-columns: repeat(3, 68px);
+  gap: 12px 20px;
+}
+
+.pin-sheet__key {
+  width: 68px;
+  height: 68px;
+  font-size: 24px;
+}

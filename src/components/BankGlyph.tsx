@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { Glyph } from '../bin/banks'
+import { matchBankByNameOrCode, type Glyph } from '../bin/banks'
 
 export interface BankGlyphProps {
   bankKey?: string
@@ -39,8 +39,14 @@ export function BankGlyph({
   }
 
   // 兜底 1：如果有银行名称且未识别出具体银行，渲染精致的单字/首字母徽章
-  if (bankName && bankName !== '未识别' && (!glyph || glyph === 'concentric')) {
-    const clean = bankName.replace(/(中国|行|分行|支行|股份|有限|公司|Bank|card)/gi, '').trim()
+  if (
+    bankName &&
+    bankName !== '未识别' &&
+    bankName !== '其他 / 自定义银行' &&
+    bankName !== '其他 / 境外银行' &&
+    !logo
+  ) {
+    const clean = bankName.replace(/(中国|银行|行|分行|支行|股份|有限|公司|Bank|card)/gi, '').trim()
     const char = (clean[0] || bankName[0] || '').toUpperCase()
     return (
       <svg
@@ -160,12 +166,7 @@ export function BankGlyph({
 }
 
 function resolveBankName(name: string): string | undefined {
-  if (/bybit/i.test(name)) return 'bybit'
-  if (/wise/i.test(name)) return 'wise'
-  if (/revolut/i.test(name)) return 'revolut'
-  if (/hsbc|汇丰/i.test(name)) return 'hsbc'
-  if (/citi|花旗/i.test(name)) return 'citi'
-  return undefined
+  return matchBankByNameOrCode(name)
 }
 
 type LogoRenderer = (color: string, size: number, className?: string, opacity?: number) => ReactNode

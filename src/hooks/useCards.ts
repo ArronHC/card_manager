@@ -6,26 +6,29 @@ import {
   filterCards,
   loadCards,
   persistOrder,
+  replaceAllCards,
   updateCard,
 } from '../data/cards'
-import type { Card, CardDraft } from '../data/types'
+import type { Card, CardDraft, CardType } from '../data/types'
+
+const TYPE_ORDER: CardType[] = ['debit', 'credit', 'id', 'other']
 
 /**
  * 解锁后把全部卡片解密进内存，之后搜索/过滤都在内存里做。
- * 卡片数量在几十张量级，全量解密开销可忽略，换来的是能搜备注和卡号。
  */
 export function useCards(dek: CryptoKey | null, session: number) {
   const [cards, setCards] = useState<Card[]>([])
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState('')
   const [activeTags, setActiveTags] = useState<string[]>([])
+  const [activeType, setActiveType] = useState<CardType | null>(null)
 
   useEffect(() => {
     if (!dek) {
-      // 上锁时清空内存中的明文
       setCards([])
       setQuery('')
       setActiveTags([])
+      setActiveType(null)
       setLoading(false)
       return
     }
@@ -68,9 +71,37 @@ export function useCards(dek: CryptoKey | null, session: number) {
   }, [])
 
   const reorder = useCallback(async (ordered: Card[]) => {
-    setCards(ordered.map((c, i) => ({ ...c, sortIndex: i })))
-    await persistOrder(ordered.map((c) => c.id))
+    const next = ordered.map((c, i) => ({ ...c, sortIndex: i }))
+    setCards(next)
+    await persistOrder(next.map((c) => c.id))
   }, [])
+
+  const pinTop = useCallback(
+    async (id: string) => {
+      let nextOrder: Card[] | null = null
+      setCards((prev) => {
+        const idx = prev.findIndex((c) => c.id === id)
+        if (idx <= 0) return prev
+        const target = prev[idx]
+        const rest = prev.filter((c) => c.id !== id)
+        nextOrder = [target, ...rest].map((c, i) => ({ ...c, sortIndex: i }))
+        return nextOrder
+      })
+      if (nextOrder) {
+        await persistOrder((nextOrder as Card[]).map((c) => c.id))
+      }
+    },
+    [],
+  )
+
+  const importAll = useCallback(
+    async (nextCards: Card[]) => {
+      if (!dek) return
+      const saved = await replaceAllCards(dek, nextCards)
+      setCards(saved)
+    },
+    [dek],
+  )
 
   const toggleTag = useCallback((tag: string) => {
     setActiveTags((prev) =>
@@ -78,13 +109,27 @@ export function useCards(dek: CryptoKey | null, session: number) {
     )
   }, [])
 
+  const toggleType = useCallback((type: CardType) => {
+    setActiveType((prev) => (prev === type ? null : type))
+  }, [])
+
+  const clearFilters = useCallback(() => {
+    setQuery('')
+    setActiveTags([])
+    setActiveType(null)
+  }, [])
+
   const allTags = useMemo(() => collectTags(cards), [cards])
+  const availableTypes = useMemo(() => {
+    const set = new Set(cards.map((c) => c.cardType))
+    return TYPE_ORDER.filter((t) => set.has(t))
+  }, [cards])
+
   const visible = useMemo(
-    () => filterCards(cards, query, activeTags),
-    [cards, query, activeTags],
+    () => filterCards(cards, query, activeTags, activeType),
+    [cards, query, activeTags, activeType],
   )
 
-  // 标签被删光后要把已失效的筛选条件摘掉，否则会永远筛出 0 条
   useEffect(() => {
     setActiveTags((prev) => {
       const next = prev.filter((t) => allTags.includes(t))
@@ -92,19 +137,30 @@ export function useCards(dek: CryptoKey | null, session: number) {
     })
   }, [allTags])
 
+  useEffect(() => {
+    if (activeType && !availableTypes.includes(activeType)) {
+      setActiveType(null)
+    }
+  }, [activeType, availableTypes])
+
   return {
     cards,
     visible,
     allTags,
+    availableTypes,
     loading,
     query,
     setQuery,
     activeTags,
     toggleTag,
-    clearTags: () => setActiveTags([]),
+    activeType,
+    toggleType,
+    clearFilters,
     create,
     update,
     remove,
     reorder,
+    pinTop,
+    importAll,
   }
 }

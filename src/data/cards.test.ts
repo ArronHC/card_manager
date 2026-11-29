@@ -354,4 +354,17 @@ describe('搜索与标签过滤', () => {
     // 常用 出现 2 次排最前；其余各 1 次，按拼音 gongzi < richang < xinyong
     expect(collectTags(cards)).toEqual(['常用', '工资', '日常', '信用'])
   })
+
+  it('支持按卡片类型筛选', () => {
+    const withCredit = [
+      cards[0],
+      { ...cards[2], cardType: 'credit' as const },
+    ]
+    expect(filterCards(withCredit, '', [], 'credit').map((c) => c.nickname)).toEqual([
+      '中信信用卡',
+    ])
+    expect(filterCards(withCredit, '', [], 'debit').map((c) => c.nickname)).toEqual([
+      '招行日常卡',
+    ])
+  })
 })

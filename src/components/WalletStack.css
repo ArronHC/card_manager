@@ -52,3 +52,18 @@
   max-width: 26ch;
   line-height: 1.5;
 }
+
+.stack__empty-btn {
+  margin-top: var(--sp-2);
+  padding: 9px 18px;
+  border-radius: var(--r-full);
+  background: rgba(10, 132, 255, 0.16);
+  border: 1px solid rgba(10, 132, 255, 0.36);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.stack__empty-btn:active {
+  background: rgba(10, 132, 255, 0.26);
+}

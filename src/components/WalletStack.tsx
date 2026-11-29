@@ -1,28 +1,33 @@
-import { motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import type { Card } from '../data/types'
 import { tapLight } from '../ui/haptics'
-import { REDUCED } from '../ui/motion'
+import { EASE_APPLE, REDUCED, SPRING_SNAPPY } from '../ui/motion'
+import type { CardOriginRect } from './CardDetail'
 import { CardFace } from './CardFace'
 import './WalletStack.css'
 
 /** 基础卡片露出高度 */
-const DEFAULT_PEEK = 62
+const DEFAULT_PEEK = 64
 
 export function WalletStack({
   cards,
+  filtering = false,
   onSelect,
+  onClearFilters,
+  onOpenImport,
 }: {
   cards: Card[]
-  onSelect: (card: Card) => void
+  filtering?: boolean
+  onSelect: (card: Card, origin?: CardOriginRect) => void
+  onClearFilters?: () => void
+  onOpenImport?: () => void
 }) {
   const reduced = useReducedMotion()
   const innerRef = useRef<HTMLDivElement>(null)
   const [cardHeight, setCardHeight] = useState(0)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
 
-  // 卡片高度由宽度和固定宽高比决定；随窗口变化重新测量，
-  // 因为容器高度需要按「最后一张卡完整露出」来算。
   useEffect(() => {
     const el = innerRef.current
     if (!el) return
@@ -49,19 +54,30 @@ export function WalletStack({
             />
             <path d="M2.5 10.5h19" stroke="currentColor" strokeWidth="1.5" />
           </svg>
-          <div className="stack__empty-title">还没有卡片</div>
-          <div className="stack__empty-text">
-            点右下角的 + 添加第一张卡，卡组织会在本机识别，境外发卡行可联网查询。
+          <div className="stack__empty-title">
+            {filtering ? '没有匹配的卡片' : '还没有卡片'}
           </div>
+          <div className="stack__empty-text">
+            {filtering
+              ? '试试更换关键词，或清空当前的筛选条件。'
+              : '点右下角的 + 添加第一张卡，或直接从加密备份导入。'}
+          </div>
+          {filtering && onClearFilters && (
+            <button type="button" className="stack__empty-btn" onClick={onClearFilters}>
+              清空筛选
+            </button>
+          )}
+          {!filtering && onOpenImport && (
+            <button type="button" className="stack__empty-btn" onClick={onOpenImport}>
+              从加密备份导入 (.cmvault)
+            </button>
+          )}
         </div>
       </div>
     )
   }
 
-  // 卡数较多时自动适配步长，避免页面无休止过长
-  const peek = cards.length > 7 ? 54 : DEFAULT_PEEK
-
-  // 容器高度 = 前 n-1 张各占 peek + 最后一张的完整高度 + 扇形展开余量 (48px)
+  const peek = cards.length > 7 ? 56 : DEFAULT_PEEK
   const stackHeight = (cards.length - 1) * peek + cardHeight + 48
 
   return (
@@ -71,88 +87,106 @@ export function WalletStack({
         ref={innerRef}
         style={{ height: stackHeight || undefined }}
       >
-        {cards.map((card, index) => {
-          // 依据当前悬浮卡片，动态计算位移与扇形微角度（Fan-out & Accordion）
-          let targetY = 0
-          let targetScale = 1
-          let targetRotateZ = index % 2 === 0 ? 0.3 : -0.3
+        <AnimatePresence initial={false}>
+          {cards.map((card, index) => {
+            let targetY = index * peek
+            let targetScale = 1
 
-          if (hoveredIndex !== null) {
-            if (index === hoveredIndex) {
-              targetY = -12
-              targetScale = 1.02
-              targetRotateZ = 0
-            } else if (index > hoveredIndex) {
-              targetY = 32 // 下方卡片整体向下散开，形成风琴式开口
-              targetRotateZ = index % 2 === 0 ? 0.6 : -0.6
-            } else {
-              targetY = -4
+            if (hoveredIndex !== null) {
+              if (index === hoveredIndex) {
+                targetY -= 10
+                targetScale = 1.015
+              } else if (index > hoveredIndex) {
+                targetY += 26
+              } else {
+                targetY -= 4
+              }
             }
-          }
 
-          return (
-            <motion.div
-              key={card.id}
-              className="stack__item"
-              style={{ zIndex: index, top: index * peek }}
-              layoutId={`card-${card.id}`}
-              onPointerEnter={() => setHoveredIndex(index)}
-              onFocus={() => setHoveredIndex(index)}
-              onBlur={() => setHoveredIndex(null)}
-              onClick={() => {
-                tapLight()
-                onSelect(card)
-              }}
-              role="button"
-              tabIndex={0}
-              aria-label={`${card.bankName} ${card.nickname} 尾号 ${card.last4}`}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  onSelect(card)
-                }
-              }}
-            >
-              {/* 入场/按压及风琴扇形展开动画放内层，与外层的 FLIP 互不干扰 */}
+            return (
               <motion.div
-                className="stack__card-wrapper"
-                initial={reduced ? { opacity: 0 } : { opacity: 0, y: 40 }}
+                key={card.id}
+                className="stack__item"
+                style={{ zIndex: index, top: 0 }}
+                initial={
+                  reduced
+                    ? { opacity: 0, y: index * peek }
+                    : { opacity: 0, y: index * peek + 28, scale: 0.96 }
+                }
                 animate={{
                   opacity: 1,
                   y: targetY,
                   scale: targetScale,
-                  rotateZ: targetRotateZ,
                 }}
-                exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
+                exit={
+                  reduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.94, y: targetY - 10 }
+                }
                 transition={
                   reduced
                     ? REDUCED
                     : {
-                        type: 'spring',
-                        stiffness: 420,
-                        damping: 30,
-                        mass: 0.8,
-                        delay: hoveredIndex === null ? Math.min(index * 0.04, 0.3) : 0,
+                        duration: 0.34,
+                        ease: EASE_APPLE,
+                        delay: hoveredIndex === null ? Math.min(index * 0.025, 0.16) : 0,
                       }
                 }
-                whileTap={reduced ? undefined : { scale: 0.97 }}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHoveredIndex(index)
+                }}
+                onFocus={() => setHoveredIndex(index)}
+                onBlur={() => setHoveredIndex(null)}
+                onClick={(e) => {
+                  setHoveredIndex(null)
+                  tapLight()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  onSelect(card, {
+                    top: rect.top,
+                    left: rect.left,
+                    width: rect.width,
+                    height: rect.height,
+                  })
+                }}
+                role="button"
+                tabIndex={0}
+                aria-label={`${card.bankName} ${card.nickname} 尾号 ${card.last4}`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    onSelect(card, {
+                      top: rect.top,
+                      left: rect.left,
+                      width: rect.width,
+                      height: rect.height,
+                    })
+                  }
+                }}
               >
-                <CardFace
-                  bankKey={card.bankKey}
-                  bankName={card.bankName}
-                  nickname={card.nickname}
-                  network={card.network}
-                  cardType={card.cardType}
-                  fullNumber={card.secret.fullNumber}
-                  last4={card.last4}
-                  holder={card.secret.holder}
-                  expiry={card.secret.expiry}
-                  colorOverride={card.colorOverride}
-                />
+                <motion.div
+                  className="stack__card-wrapper"
+                  whileTap={reduced ? undefined : { scale: 0.98 }}
+                  transition={SPRING_SNAPPY}
+                >
+                  <CardFace
+                    bankKey={card.bankKey}
+                    bankName={card.bankName}
+                    nickname={card.nickname}
+                    network={card.network}
+                    cardType={card.cardType}
+                    fullNumber={card.secret.fullNumber}
+                    last4={card.last4}
+                    holder={card.secret.holder}
+                    expiry={card.secret.expiry}
+                    showLast4InHeader={index < cards.length - 1}
+                    colorOverride={card.colorOverride}
+                  />
+                </motion.div>
               </motion.div>
-            </motion.div>
-          )
-        })}
+            )
+          })}
+        </AnimatePresence>
       </div>
     </div>
   )

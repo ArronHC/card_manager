@@ -27,8 +27,12 @@ export interface CardFaceProps {
   holder?: string
   expiry?: string
   cvv?: string
-  /** true 时显示完整卡号，否则遮码 */
+  /** true 时显示完整卡号与 CVV 明文，否则遮码 */
   revealed?: boolean
+  /** 正面 / 实体卡背面（磁条 + 签名栏 CVV） */
+  side?: 'front' | 'back'
+  /** 在顶部露出区展示尾号（用于堆叠视图中快速辨识同银行多张卡） */
+  showLast4InHeader?: boolean
   colorOverride?: string
   /** 提供后，revealed 状态下卡面信息可点击复制 */
   onCopyField?: CopyFieldHandler
@@ -59,10 +63,6 @@ function shade(hex: string, amount: number): string {
   return `rgb(${r}, ${g}, ${b})`
 }
 
-/**
- * 可复制字段：revealed 且传入 onCopy 时渲染成按钮（点击即复制），
- * 否则是普通展示。className 由调用方传，按钮不改变原有排版。
- */
 function CopyableText({
   className,
   label,
@@ -100,7 +100,7 @@ function CopyableText({
       className={`${className} card-face__copyable${copied ? ' card-face__copyable--copied' : ''}`}
       aria-label={`复制${label}`}
       onClick={(e) => {
-        // 卡面在列表里可能被套在可点击容器中，复制不应触发外层跳转
+        // 避免点击卡面复制文字时误触发卡片翻面或外层跳转
         e.stopPropagation()
         onCopy(label, value)
         setCopied(true)
@@ -126,6 +126,8 @@ export function CardFace({
   expiry,
   cvv,
   revealed = false,
+  side = 'front',
+  showLast4InHeader = false,
   colorOverride,
   onCopyField,
 }: CardFaceProps) {
@@ -133,7 +135,6 @@ export function CardFace({
   const fg = colorOverride ? '#ffffff' : theme.foreground
   const digits = normalizeDigits(fullNumber ?? '')
 
-  // 没有完整卡号时（例如列表里只有 last4），用固定 16 位长度拼遮码
   const numberText = digits
     ? revealed
       ? formatCardNumber(digits, network)
@@ -141,8 +142,67 @@ export function CardFace({
     : maskCardNumber('•'.repeat(12) + (last4 || '••••'), network)
 
   const networkLabel = NETWORK_LABEL[network]
-  // 只有明文可见时才允许点击复制
   const copy = revealed ? onCopyField : undefined
+
+  if (side === 'back') {
+    return (
+      <div
+        className="card-face card-face--back"
+        style={{ background: gradientFor(bankKey, colorOverride), color: fg }}
+      >
+        <div className="card-face__body card-face__body--back">
+          <div className="card-face__stripe" aria-hidden="true" />
+
+          <div className="card-face__sig-row">
+            <div className="card-face__sig-strip">
+              <span className="card-face__sig-label">AUTHORIZED SIGNATURE</span>
+              {holder && <span className="card-face__sig-name">{holder}</span>}
+            </div>
+            <CopyableText
+              className="card-face__cvv-box"
+              label="安全码"
+              value={cvv ?? ''}
+              display={
+                <>
+                  <span className="card-face__cvv-caption">CVV</span>
+                  <span className="card-face__cvv-value">
+                    {cvv ? (revealed ? cvv : '•••') : '—'}
+                  </span>
+                </>
+              }
+              onCopy={copy}
+            />
+          </div>
+
+          <CopyableText
+            className={`card-face__number card-face__number--back${revealed ? ' selectable' : ''}`}
+            label="卡号"
+            value={digits}
+            display={numberText}
+            onCopy={copy}
+            ariaLabel={revealed ? '完整卡号' : '卡号已遮码'}
+          />
+
+          <div className="card-face__bottom">
+            <div className="card-face__back-bank">
+              <span>{bankName || theme.short}</span>
+              {expiry && (
+                <CopyableText
+                  className="card-face__expiry"
+                  label="有效期"
+                  value={expiry}
+                  display={`VALID ${expiry}`}
+                  onCopy={copy}
+                />
+              )}
+            </div>
+            <NetworkMark network={network} color={fg} />
+          </div>
+        </div>
+        {networkLabel && <span className="sr-only">{networkLabel}</span>}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -168,10 +228,32 @@ export function CardFace({
               )}
             </div>
           </div>
-          <span className="card-face__badge">{CARD_TYPE_LABEL[cardType]}</span>
+          <div className="card-face__top-right">
+            {showLast4InHeader && last4 && (
+              <span className="card-face__header-last4">•••• {last4}</span>
+            )}
+            <span className="card-face__badge">{CARD_TYPE_LABEL[cardType]}</span>
+          </div>
         </div>
 
-        <div className="card-face__chip" aria-hidden="true" />
+        <div className="card-face__emv-row">
+          <div className="card-face__chip" aria-hidden="true" />
+          <svg
+            className="card-face__nfc"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M8.5 8.5a5 5 0 0 1 0 7M12 6a8.5 8.5 0 0 1 0 12M15.5 3.5a12 12 0 0 1 0 17"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
 
         <CopyableText
           className={`card-face__number${revealed ? ' selectable' : ''}`}
@@ -191,20 +273,6 @@ export function CardFace({
             onCopy={copy}
           />
           <div className="card-face__meta">
-            {revealed && cvv && (
-              <CopyableText
-                className="card-face__cvv"
-                label="安全码"
-                value={cvv}
-                display={
-                  <>
-                    <span className="card-face__meta-label">CVV</span>
-                    {cvv}
-                  </>
-                }
-                onCopy={copy}
-              />
-            )}
             {expiry && (
               <CopyableText
                 className="card-face__expiry"

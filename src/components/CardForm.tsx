@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BANK_OPTIONS, bankTheme } from '../bin/banks'
+import { bankTheme, type BankKey } from '../bin/banks'
 import {
   detectCard,
   formatCardNumber,
@@ -9,20 +9,26 @@ import {
 import { lookupIssuer } from '../bin/issuerLookup'
 import { CARD_TYPE_LABEL, EMPTY_SECRET, type Card, type CardDraft, type CardType } from '../data/types'
 import { tapLight } from '../ui/haptics'
+import { BankGlyph } from './BankGlyph'
+import { BankPickerSheet } from './BankPickerSheet'
 import { CardFace } from './CardFace'
 import { Sheet } from './ui/Sheet'
 import './CardForm.css'
 
-/** 自定义卡面色，用户想脱离银行品牌色时用。 */
+/** 自定义卡面色（含经典实体卡深邃质感：黑金、曜石、钛灰、极光蓝、绯红、翡翠、星紫、琥珀）。 */
 const SWATCHES = [
-  '#1f5ba8',
-  '#c22032',
-  '#18926a',
-  '#a038bf',
-  '#e08128',
-  '#158193',
-  '#3a3a44',
+  { color: '#181920', label: '曜石黑' },
+  { color: '#3b372c', label: '黑金质感' },
+  { color: '#454a54', label: '钛金灰' },
+  { color: '#1f5ba8', label: '深海蓝' },
+  { color: '#c22032', label: '绯红' },
+  { color: '#18926a', label: '翡翠绿' },
+  { color: '#7c32a8', label: '星辰紫' },
+  { color: '#c97120', label: '琥珀橙' },
+  { color: '#158193', label: '青碧' },
 ]
+
+const CARD_TYPES: CardType[] = ['debit', 'credit', 'id', 'other']
 
 function emptyDraft(): CardDraft {
   return {
@@ -49,10 +55,23 @@ function draftFrom(card: Card): CardDraft {
   }
 }
 
+function serializeDraft(d: CardDraft): string {
+  return JSON.stringify({
+    nickname: d.nickname.trim(),
+    bankKey: d.bankKey,
+    bankName: d.bankName.trim(),
+    cardType: d.cardType,
+    tags: d.tags,
+    colorOverride: d.colorOverride ?? '',
+    secret: d.secret,
+  })
+}
+
 export function CardForm({
   open,
   editing,
   knownTags,
+  onlineBinLookup = true,
   onClose,
   onSubmit,
 }: {
@@ -60,6 +79,7 @@ export function CardForm({
   /** 传入则为编辑模式 */
   editing: Card | null
   knownTags: string[]
+  onlineBinLookup?: boolean
   onClose: () => void
   onSubmit: (draft: CardDraft) => Promise<void>
 }) {
@@ -70,14 +90,21 @@ export function CardForm({
   const [bankLocked, setBankLocked] = useState(false)
   const [issuerHint, setIssuerHint] = useState('')
   const [issuerLoading, setIssuerLoading] = useState(false)
+  const [bankPickerOpen, setBankPickerOpen] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const initialSnapshotRef = useRef('')
   const lookupSequence = useRef(0)
   const automaticIin = useRef('')
+  const lastAutoBankRef = useRef<string>('')
 
   useEffect(() => {
     if (!open) return
     const next = editing ? draftFrom(editing) : emptyDraft()
     setDraft(next)
+    initialSnapshotRef.current = serializeDraft(next)
     setTagInput('')
+    setBankPickerOpen(false)
+    setConfirmDiscard(false)
     const hasCustomIssuer =
       Boolean(editing) &&
       editing?.bankKey === 'unknown' &&
@@ -90,31 +117,43 @@ export function CardForm({
     setIssuerHint('')
     setIssuerLoading(false)
     automaticIin.current = ''
+    lastAutoBankRef.current = ''
     lookupSequence.current += 1
   }, [open, editing])
 
   const digits = normalizeDigits(draft.secret.fullNumber)
   const detection = useMemo(() => detectCard(digits), [digits])
 
-  // 输入卡号时自动套用识别到的发卡行与卡类型（除非用户已手动指定）
+  // 输入卡号时自动套用本地识别到的发卡行与卡类型；删改后未命中时自动清理旧识别残留。
   useEffect(() => {
-    if (bankLocked || detection.bank === 'unknown') return
-    const theme = bankTheme(detection.bank)
-    setIssuerHint('')
-    setIssuerLoading(false)
-    automaticIin.current = digits.slice(0, 8)
-    setDraft((prev) => {
-      if (prev.bankKey === detection.bank) return prev
-      return {
+    if (!open || bankLocked) return
+    if (detection.bank !== 'unknown') {
+      const theme = bankTheme(detection.bank)
+      setIssuerHint('')
+      setIssuerLoading(false)
+      automaticIin.current = digits.slice(0, 8)
+      lastAutoBankRef.current = detection.bank
+      setDraft((prev) => {
+        if (prev.bankKey === detection.bank && prev.bankName === theme.short) return prev
+        return {
+          ...prev,
+          bankKey: detection.bank,
+          bankName: theme.short,
+          cardType: detection.kind ?? prev.cardType,
+        }
+      })
+    } else if (lastAutoBankRef.current) {
+      // 之前是自动识别命中的，现在删改卡号未命中 → 立即清空，防止旧银行残留
+      lastAutoBankRef.current = ''
+      setDraft((prev) => ({
         ...prev,
-        bankKey: detection.bank,
-        bankName: theme.short,
-        cardType: detection.kind ?? prev.cardType,
-      }
-    })
-  }, [detection.bank, detection.kind, bankLocked, digits])
+        bankKey: 'unknown',
+        bankName: '',
+      }))
+    }
+  }, [detection.bank, detection.kind, bankLocked, digits, open])
 
-  // 国内表未命中时，仅把前 8 位 IIN 发给联网识别服务。
+  // 本地 BIN 表未命中时，若开启了联网识别，触发混合联网查询（国内公开接口 + Binlist）
   useEffect(() => {
     const iin = digits.slice(0, 8)
     if (!open || bankLocked || detection.bank !== 'unknown' || iin.length < 8) {
@@ -122,37 +161,46 @@ export function CardForm({
       if (iin.length < 8) setIssuerHint('')
       return
     }
-    if (automaticIin.current === iin && draft.bankName) return
+    if (!onlineBinLookup) {
+      setIssuerLoading(false)
+      setIssuerHint('未命中本地表，可手动选择发卡行（联网识别已关闭）')
+      return
+    }
+    // 针对 62/60/95 国内卡，在位数达到 16 时允许用更准确的国内接口再查一次
+    const lookupKey = /^(62|60|95)/.test(digits) && digits.length >= 16 ? `cn:${iin}:${digits.length}` : iin
+    if (automaticIin.current === lookupKey && draft.bankName) return
 
     const sequence = ++lookupSequence.current
     const timer = window.setTimeout(() => {
       setIssuerLoading(true)
       setIssuerHint('')
-      void lookupIssuer(iin).then((result) => {
+      void lookupIssuer(digits).then((result) => {
         if (sequence !== lookupSequence.current || digits.slice(0, 8) !== result.iin) return
         setIssuerLoading(false)
         if (result.status !== 'found') {
           setIssuerHint(result.message)
           return
         }
-        automaticIin.current = result.iin
+        automaticIin.current = lookupKey
+        const mappedKey = result.bankKey ?? 'unknown'
+        lastAutoBankRef.current = mappedKey === 'unknown' ? `custom:${result.bankName}` : mappedKey
         setIssuerHint(
           result.countryName ? `发卡国家/地区：${result.countryName}` : '',
         )
         setDraft((prev) => ({
           ...prev,
-          bankKey: 'unknown',
+          bankKey: mappedKey,
           bankName: result.bankName,
           cardType: result.cardType ?? prev.cardType,
         }))
       })
-    }, 600)
+    }, 550)
 
     return () => {
       window.clearTimeout(timer)
       if (sequence === lookupSequence.current) lookupSequence.current += 1
     }
-  }, [bankLocked, detection.bank, digits, draft.bankName, open])
+  }, [bankLocked, detection.bank, digits, draft.bankName, onlineBinLookup, open])
 
   const set = <K extends keyof CardDraft>(key: K, value: CardDraft[K]) =>
     setDraft((prev) => ({ ...prev, [key]: value }))
@@ -176,19 +224,50 @@ export function CardForm({
   const changeCardNumber = (value: string) => {
     const nextDigits = normalizeDigits(value)
     const nextIin = nextDigits.slice(0, 8)
-    if (automaticIin.current && automaticIin.current !== nextIin && !bankLocked) {
+    const prevIin = digits.slice(0, 8)
+    if (prevIin !== nextIin && !bankLocked) {
       automaticIin.current = ''
       lookupSequence.current += 1
       setIssuerHint('')
-      setDraft((prev) => ({
-        ...prev,
-        bankKey: 'unknown',
-        bankName: '',
-        secret: { ...prev.secret, fullNumber: value },
-      }))
-      return
+      if (lastAutoBankRef.current.startsWith('custom:')) {
+        lastAutoBankRef.current = ''
+        setDraft((prev) => ({
+          ...prev,
+          bankKey: 'unknown',
+          bankName: '',
+          secret: { ...prev.secret, fullNumber: value },
+        }))
+        return
+      }
     }
     setSecret('fullNumber', value)
+  }
+
+  const reDetectBank = () => {
+    tapLight()
+    setBankLocked(false)
+    automaticIin.current = ''
+    lastAutoBankRef.current = ''
+    setIssuerHint('')
+    setDraft((prev) => ({
+      ...prev,
+      bankKey: 'unknown',
+      bankName: '',
+    }))
+  }
+
+  const isDirty = serializeDraft(draft) !== initialSnapshotRef.current
+
+  const requestClose = () => {
+    if (bankPickerOpen) {
+      setBankPickerOpen(false)
+      return
+    }
+    if (isDirty && !saving) {
+      setConfirmDiscard(true)
+      return
+    }
+    onClose()
   }
 
   const canSave = digits.length >= 6 && draft.nickname.trim().length > 0
@@ -200,12 +279,12 @@ export function CardForm({
       await onSubmit({
         ...draft,
         bankName: draft.bankName.trim() || bankTheme(draft.bankKey).short,
-        // 卡号统一按分组格式存，读出来直接可显示
         secret: {
           ...draft.secret,
           fullNumber: formatCardNumber(digits, detection.network),
         },
       })
+      setConfirmDiscard(false)
       onClose()
     } finally {
       setSaving(false)
@@ -219,283 +298,361 @@ export function CardForm({
         ? '校验通过'
         : '校验位不匹配，请核对卡号（证件卡可忽略）'
 
+  const currentBankTheme = bankTheme(draft.bankKey)
+  const displayedBankName =
+    draft.bankKey === 'unknown'
+      ? draft.bankName.trim() || '选择发卡行'
+      : draft.bankName || currentBankTheme.short
+
   return (
-    <Sheet
-      open={open}
-      title={editing ? '编辑卡片' : '添加卡片'}
-      onClose={onClose}
-      trailing={
-        <button className="sheet__action" onClick={() => void submit()} disabled={!canSave || saving}>
-          {saving ? '保存中' : '保存'}
-        </button>
-      }
-    >
-      <div className="form__preview">
-        <CardFace
-          bankKey={draft.bankKey}
-          bankName={draft.bankName || bankTheme(draft.bankKey).short}
-          nickname={draft.nickname}
-          network={detection.network}
-          cardType={draft.cardType}
-          fullNumber={draft.secret.fullNumber}
-          last4={detection.last4}
-          holder={draft.secret.holder}
-          expiry={draft.secret.expiry}
-          cvv={draft.secret.cvv}
-          revealed
-          colorOverride={draft.colorOverride}
-        />
-      </div>
-
-      <label className="field">
-        <span className="field__label">卡号</span>
-        <input
-          className="field__control field__control--mono"
-          inputMode="numeric"
-          autoComplete="off"
-          placeholder="6225 8801 2345 6789"
-          value={formatCardNumber(digits, detection.network)}
-          onChange={(e) => changeCardNumber(e.target.value)}
-        />
-        <span
-          className={`field__hint${
-            detection.luhnValid === true
-              ? ' field__hint--ok'
-              : detection.luhnValid === false
-                ? ' field__hint--warn'
-                : ''
-          }`}
-        >
-          {detection.bank !== 'unknown'
-            ? `已识别：${bankTheme(detection.bank).short}${NETWORK_LABEL[detection.network] ? ' · ' + NETWORK_LABEL[detection.network] : ''}${luhnHint ? ' · ' + luhnHint : ''}`
-            : issuerLoading
-              ? `已识别 ${NETWORK_LABEL[detection.network] || '卡组织未知'} · 正在联网识别发卡行…`
-              : draft.bankName
-                ? `已识别：${NETWORK_LABEL[detection.network] || '卡组织未知'} · ${draft.bankName}${luhnHint ? ' · ' + luhnHint : ''}`
-                : issuerHint ||
-                  (NETWORK_LABEL[detection.network]
-                    ? `已识别卡组织：${NETWORK_LABEL[detection.network]}${luhnHint ? ' · ' + luhnHint : ''}`
-                    : luhnHint || '输入卡号后自动识别卡组织与发卡行')}
-        </span>
-      </label>
-
-      <label className="field">
-        <span className="field__label">卡片名称</span>
-        <input
-          className="field__control"
-          placeholder="例如：日常消费卡"
-          value={draft.nickname}
-          onChange={(e) => set('nickname', e.target.value)}
-        />
-      </label>
-
-      <div className="field__row">
-        <label className="field">
-          <span className="field__label">发卡行</span>
-          <select
-            className="field__control"
-            value={draft.bankKey}
-            onChange={(e) => {
-              setBankLocked(true)
-              lookupSequence.current += 1
-              setIssuerLoading(false)
-              setIssuerHint('')
-              const theme = bankTheme(e.target.value)
-              setDraft((prev) => ({
-                ...prev,
-                bankKey: theme.key,
-                bankName: theme.key === 'unknown' ? '' : theme.short,
-              }))
-            }}
+    <>
+      <Sheet
+        open={open}
+        title={editing ? '编辑卡片' : '添加卡片'}
+        onClose={requestClose}
+        trailing={
+          <button
+            className="sheet__action"
+            onClick={() => void submit()}
+            disabled={!canSave || saving}
           >
-            {BANK_OPTIONS.map((b) => (
-              <option key={b.key} value={b.key}>
-                {b.short}
-              </option>
+            {saving ? '保存中' : '保存'}
+          </button>
+        }
+      >
+        {confirmDiscard && (
+          <div className="form__discard-bar" role="alert">
+            <span>有未保存的修改，确定放弃吗？</span>
+            <div className="form__discard-actions">
+              <button
+                type="button"
+                className="form__discard-btn"
+                onClick={() => setConfirmDiscard(false)}
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="form__discard-btn form__discard-btn--danger"
+                onClick={() => {
+                  setConfirmDiscard(false)
+                  onClose()
+                }}
+              >
+                放弃
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="form__preview">
+          <CardFace
+            bankKey={draft.bankKey}
+            bankName={draft.bankName || currentBankTheme.short}
+            nickname={draft.nickname}
+            network={detection.network}
+            cardType={draft.cardType}
+            fullNumber={draft.secret.fullNumber}
+            last4={detection.last4}
+            holder={draft.secret.holder}
+            expiry={draft.secret.expiry}
+            cvv={draft.secret.cvv}
+            revealed
+            colorOverride={draft.colorOverride}
+          />
+        </div>
+
+        {/* 卡面配色紧贴预览卡下方，实时所见即所得 */}
+        <div className="field form__swatches-field">
+          <div className="swatches">
+            <button
+              type="button"
+              className={`swatch swatch--auto${!draft.colorOverride ? ' swatch--active' : ''}`}
+              onClick={() => {
+                tapLight()
+                set('colorOverride', undefined)
+              }}
+              aria-label="使用银行品牌色"
+            >
+              默认
+            </button>
+            {SWATCHES.map(({ color, label }) => (
+              <button
+                type="button"
+                key={color}
+                className={`swatch${draft.colorOverride === color ? ' swatch--active' : ''}`}
+                style={{ background: color }}
+                onClick={() => {
+                  tapLight()
+                  set('colorOverride', color)
+                }}
+                aria-label={`使用${label}`}
+                title={label}
+              />
             ))}
-          </select>
-        </label>
+          </div>
+        </div>
 
         <label className="field">
-          <span className="field__label">卡片类型</span>
-          <select
-            className="field__control"
-            value={draft.cardType}
-            onChange={(e) => set('cardType', e.target.value as CardType)}
-          >
-            {(Object.keys(CARD_TYPE_LABEL) as CardType[]).map((t) => (
-              <option key={t} value={t}>
-                {CARD_TYPE_LABEL[t]}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {draft.bankKey === 'unknown' && (
-        <label className="field">
-          <span className="field__label">发卡行名称</span>
-          <input
-            className="field__control"
-            placeholder="例如：Chase、HSBC UK"
-            value={draft.bankName === '未识别' ? '' : draft.bankName}
-            onChange={(e) => {
-              setBankLocked(true)
-              lookupSequence.current += 1
-              setIssuerLoading(false)
-              setIssuerHint('')
-              set('bankName', e.target.value)
-            }}
-          />
-          {issuerHint && <span className="field__hint">{issuerHint}</span>}
-        </label>
-      )}
-
-      <div className="field__row">
-        <label className="field">
-          <span className="field__label">持卡人</span>
-          <input
-            className="field__control"
-            placeholder="选填"
-            value={draft.secret.holder}
-            onChange={(e) => setSecret('holder', e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span className="field__label">有效期</span>
-          <input
-            className="field__control field__control--mono"
-            placeholder="MM/YY"
-            inputMode="numeric"
-            maxLength={5}
-            value={draft.secret.expiry}
-            onChange={(e) => {
-              // 只保留数字并重排为 MM/YY，避免手输斜杠或粘贴时出现重复分隔符
-              const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4)
-              const isDeleting = e.target.value.length < draft.secret.expiry.length
-              const formatted =
-                digitsOnly.length >= 2 && !(isDeleting && digitsOnly.length === 2)
-                  ? digitsOnly.slice(0, 2) + '/' + digitsOnly.slice(2)
-                  : digitsOnly
-              setSecret('expiry', formatted)
-            }}
-          />
-        </label>
-      </div>
-
-      <div className="field__row">
-        <label className="field">
-          <span className="field__label">安全码 CVV</span>
+          <span className="field__label">卡号</span>
           <input
             className="field__control field__control--mono"
             inputMode="numeric"
             autoComplete="off"
-            maxLength={4}
-            placeholder="选填"
-            value={draft.secret.cvv}
-            onChange={(e) => setSecret('cvv', e.target.value.replace(/\D/g, ''))}
+            placeholder="6225 8801 2345 6789"
+            value={formatCardNumber(digits, detection.network)}
+            onChange={(e) => changeCardNumber(e.target.value)}
           />
-          <span className="field__hint">
-            与卡号一起存在同一台设备里，请自行权衡风险
+          <span
+            className={`field__hint${
+              detection.luhnValid === true
+                ? ' field__hint--ok'
+                : detection.luhnValid === false
+                  ? ' field__hint--warn'
+                  : ''
+            }`}
+          >
+            {detection.bank !== 'unknown'
+              ? `已识别：${bankTheme(detection.bank).short}${NETWORK_LABEL[detection.network] ? ' · ' + NETWORK_LABEL[detection.network] : ''}${luhnHint ? ' · ' + luhnHint : ''}`
+              : issuerLoading
+                ? `已识别 ${NETWORK_LABEL[detection.network] || '卡组织未知'} · 正在联网识别发卡行…`
+                : draft.bankName
+                  ? `已识别：${NETWORK_LABEL[detection.network] || '卡组织未知'} · ${draft.bankName}${luhnHint ? ' · ' + luhnHint : ''}`
+                  : issuerHint ||
+                    (NETWORK_LABEL[detection.network]
+                      ? `已识别卡组织：${NETWORK_LABEL[detection.network]}${luhnHint ? ' · ' + luhnHint : ''}`
+                      : luhnHint || '输入卡号后自动识别卡组织与发卡行')}
           </span>
         </label>
-      </div>
 
-      <label className="field">
-        <span className="field__label">预留手机号</span>
-        <input
-          className="field__control field__control--mono"
-          inputMode="tel"
-          placeholder="选填"
-          value={draft.secret.phone}
-          onChange={(e) => setSecret('phone', e.target.value)}
-        />
-      </label>
-
-      <div className="field">
-        <span className="field__label">标签</span>
-        <div className="tag-editor">
-          {draft.tags.map((tag) => (
-            <span key={tag} className="tag-chip">
-              {tag}
-              <button
-                className="tag-chip__x"
-                aria-label={`移除标签 ${tag}`}
-                onClick={() => set('tags', draft.tags.filter((t) => t !== tag))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
+        <label className="field">
+          <span className="field__label">卡片名称</span>
           <input
-            className="tag-editor__input"
-            placeholder={draft.tags.length ? '' : '回车添加'}
-            value={tagInput}
-            onChange={(e) => setTagInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                addTag(tagInput)
-              } else if (e.key === 'Backspace' && !tagInput && draft.tags.length) {
-                set('tags', draft.tags.slice(0, -1))
-              }
-            }}
-            onBlur={() => addTag(tagInput)}
+            className="field__control"
+            placeholder="例如：日常消费卡、工资卡"
+            value={draft.nickname}
+            onChange={(e) => set('nickname', e.target.value)}
           />
-        </div>
-        {knownTags.filter((t) => !draft.tags.includes(t)).length > 0 && (
-          <div className="tag-suggest">
-            {knownTags
-              .filter((t) => !draft.tags.includes(t))
-              .slice(0, 8)
-              .map((tag) => (
-                <button key={tag} className="tag-suggest__item" onClick={() => addTag(tag)}>
-                  + {tag}
-                </button>
-              ))}
+        </label>
+
+        <div className="field">
+          <div className="field__label-row">
+            <span className="field__label">发卡行</span>
+            {bankLocked && digits.length >= 6 && (
+              <button type="button" className="field__inline-action" onClick={reDetectBank}>
+                重新识别
+              </button>
+            )}
           </div>
-        )}
-      </div>
-
-      <div className="field">
-        <span className="field__label">卡面配色</span>
-        <div className="swatches">
           <button
-            className={`swatch swatch--auto${!draft.colorOverride ? ' swatch--active' : ''}`}
-            onClick={() => set('colorOverride', undefined)}
-            aria-label="使用银行品牌色"
+            type="button"
+            className="bank-trigger"
+            onClick={() => {
+              tapLight()
+              setBankPickerOpen(true)
+            }}
           >
-            自动
-          </button>
-          {SWATCHES.map((color) => (
-            <button
-              key={color}
-              className={`swatch${draft.colorOverride === color ? ' swatch--active' : ''}`}
-              style={{ background: color }}
-              onClick={() => {
-                tapLight()
-                set('colorOverride', color)
+            <span
+              className="bank-trigger__badge"
+              style={{
+                background: `linear-gradient(145deg, ${currentBankTheme.gradient.join(', ')})`,
               }}
-              aria-label={`使用颜色 ${color}`}
-            />
-          ))}
+            >
+              <BankGlyph
+                bankKey={draft.bankKey}
+                bankName={draft.bankName || currentBankTheme.short}
+                glyph={currentBankTheme.glyph}
+                color={currentBankTheme.foreground}
+                size={18}
+              />
+            </span>
+            <span
+              className={`bank-trigger__name${
+                draft.bankKey === 'unknown' && !draft.bankName.trim()
+                  ? ' bank-trigger__name--placeholder'
+                  : ''
+              }`}
+            >
+              {displayedBankName}
+            </span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="m9 6 6 6-6 6"
+                stroke="var(--text-tertiary)"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          {issuerHint && draft.bankKey === 'unknown' && (
+            <span className="field__hint">{issuerHint}</span>
+          )}
         </div>
-      </div>
 
-      <label className="field">
-        <span className="field__label">备注</span>
-        <textarea
-          className="field__control"
-          placeholder="选填，例如用途、开户行网点"
-          value={draft.secret.note}
-          onChange={(e) => setSecret('note', e.target.value)}
-        />
-      </label>
+        <div className="field">
+          <span className="field__label">卡片类型</span>
+          <div className="segmented" role="radiogroup" aria-label="卡片类型">
+            {CARD_TYPES.map((t) => {
+              const active = draft.cardType === t
+              return (
+                <button
+                  type="button"
+                  key={t}
+                  role="radio"
+                  aria-checked={active}
+                  className={`segmented__item${active ? ' segmented__item--active' : ''}`}
+                  onClick={() => {
+                    tapLight()
+                    set('cardType', t)
+                  }}
+                >
+                  {CARD_TYPE_LABEL[t]}
+                </button>
+              )
+            })}
+          </div>
+        </div>
 
-      <p className="form__note">
-        卡号、持卡人、安全码、手机号与备注都会用你的 PIN 加密后存在本机，不上传任何服务器。
-        注意：卡号与安全码集中存在同一设备有被一锅端的风险，安全码建议只在确有需要时填写。
-      </p>
-    </Sheet>
+        <div className="field__row">
+          <label className="field">
+            <span className="field__label">持卡人</span>
+            <input
+              className="field__control"
+              placeholder="选填"
+              value={draft.secret.holder}
+              onChange={(e) => setSecret('holder', e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">有效期</span>
+            <input
+              className="field__control field__control--mono"
+              placeholder="MM/YY"
+              inputMode="numeric"
+              maxLength={5}
+              value={draft.secret.expiry}
+              onChange={(e) => {
+                const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4)
+                const isDeleting = e.target.value.length < draft.secret.expiry.length
+                const formatted =
+                  digitsOnly.length >= 2 && !(isDeleting && digitsOnly.length === 2)
+                    ? digitsOnly.slice(0, 2) + '/' + digitsOnly.slice(2)
+                    : digitsOnly
+                setSecret('expiry', formatted)
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="field__row">
+          <label className="field">
+            <span className="field__label">安全码 CVV</span>
+            <input
+              className="field__control field__control--mono"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={4}
+              placeholder="选填"
+              value={draft.secret.cvv}
+              onChange={(e) => setSecret('cvv', e.target.value.replace(/\D/g, ''))}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">预留手机号</span>
+            <input
+              className="field__control field__control--mono"
+              inputMode="tel"
+              placeholder="选填"
+              value={draft.secret.phone}
+              onChange={(e) => setSecret('phone', e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="field">
+          <span className="field__label">标签</span>
+          <div className="tag-editor">
+            {draft.tags.map((tag) => (
+              <span key={tag} className="tag-chip">
+                {tag}
+                <button
+                  type="button"
+                  className="tag-chip__x"
+                  aria-label={`移除标签 ${tag}`}
+                  onClick={() => set('tags', draft.tags.filter((t) => t !== tag))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <input
+              className="tag-editor__input"
+              placeholder={draft.tags.length ? '' : '回车添加'}
+              value={tagInput}
+              onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addTag(tagInput)
+                } else if (e.key === 'Backspace' && !tagInput && draft.tags.length) {
+                  set('tags', draft.tags.slice(0, -1))
+                }
+              }}
+              onBlur={() => addTag(tagInput)}
+            />
+          </div>
+          {knownTags.filter((t) => !draft.tags.includes(t)).length > 0 && (
+            <div className="tag-suggest">
+              {knownTags
+                .filter((t) => !draft.tags.includes(t))
+                .slice(0, 8)
+                .map((tag) => (
+                  <button
+                    type="button"
+                    key={tag}
+                    className="tag-suggest__item"
+                    onClick={() => addTag(tag)}
+                  >
+                    + {tag}
+                  </button>
+                ))}
+            </div>
+          )}
+        </div>
+
+        <label className="field">
+          <span className="field__label">备注</span>
+          <textarea
+            className="field__control"
+            placeholder="选填，例如用途、开户行网点"
+            value={draft.secret.note}
+            onChange={(e) => setSecret('note', e.target.value)}
+          />
+        </label>
+
+        <p className="form__note">
+          卡号、持卡人、安全码、手机号与备注均以本机 AES-GCM 加密保存。
+        </p>
+      </Sheet>
+
+      <BankPickerSheet
+        open={bankPickerOpen}
+        selectedKey={draft.bankKey as BankKey}
+        customName={draft.bankName}
+        onClose={() => setBankPickerOpen(false)}
+        onSelect={(key, name) => {
+          setBankLocked(true)
+          lookupSequence.current += 1
+          setIssuerLoading(false)
+          setIssuerHint('')
+          setDraft((prev) => ({
+            ...prev,
+            bankKey: key,
+            bankName: name,
+          }))
+        }}
+      />
+    </>
   )
 }

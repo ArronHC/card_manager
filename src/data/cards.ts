@@ -220,6 +220,53 @@ export async function persistOrder(ids: string[]): Promise<void> {
   })
 }
 
+/**
+ * 批量写入导入后的完整卡片集（合并或覆盖结果统一用当前本机 DEK 重加密并绑定记录 ID）。
+ */
+export async function replaceAllCards(
+  dek: CryptoKey,
+  cards: Card[],
+): Promise<Card[]> {
+  const normalized = cards.map((card, index) => ({
+    ...card,
+    payloadVersion: CURRENT_CARD_PAYLOAD_VERSION,
+    sortIndex: index,
+    tags: dedupeTags(card.tags),
+  }))
+
+  const rows: StoredCard[] = await Promise.all(
+    normalized.map(async (card) => {
+      const payload: StoredSecret = {
+        payloadVersion: CURRENT_CARD_PAYLOAD_VERSION,
+        nickname: card.nickname,
+        bankKey: card.bankKey,
+        bankName: card.bankName,
+        network: card.network,
+        cardType: card.cardType,
+        last4: card.last4,
+        bin: card.bin,
+        tags: card.tags,
+        colorOverride: card.colorOverride,
+        ...card.secret,
+      }
+      return {
+        id: card.id,
+        sortIndex: card.sortIndex,
+        createdAt: card.createdAt,
+        updatedAt: card.updatedAt,
+        secret: await seal(dek, payload, card.id),
+      }
+    }),
+  )
+
+  await db.transaction('rw', db.cards, async () => {
+    await db.cards.clear()
+    if (rows.length > 0) await db.cards.bulkAdd(rows)
+  })
+
+  return normalized
+}
+
 function dedupeTags(tags: string[]): string[] {
   const seen = new Set<string>()
   const out: string[] = []
@@ -243,16 +290,18 @@ export function collectTags(cards: Card[]): string[] {
     .map(([tag]) => tag)
 }
 
-/** 解锁后的内存搜索 + 多标签交集过滤。 */
+/** 解锁后的内存搜索 + 卡片类型 + 多标签交集过滤。 */
 export function filterCards(
   cards: Card[],
   query: string,
   activeTags: string[],
+  activeType: Card['cardType'] | null = null,
 ): Card[] {
   const q = query.trim().toLowerCase()
   const qDigits = normalizeDigits(query)
 
   return cards.filter((card) => {
+    if (activeType && card.cardType !== activeType) return false
     if (activeTags.length > 0) {
       if (!activeTags.every((tag) => card.tags.includes(tag))) return false
     }

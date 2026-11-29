@@ -9,6 +9,8 @@ import {
   readVaultMeta,
   writeVaultMeta,
 } from '../data/db'
+import { loadPreferences, savePreferences } from '../data/preferences'
+import { checkBiometricAvailable, promptBiometric } from '../native/bridge'
 import {
   beginSuspension,
   mayResume,
@@ -20,11 +22,8 @@ import {
 export type VaultStatus = 'loading' | 'setup' | 'locked' | 'suspended' | 'unlocked'
 
 const DEVICE_VAULT_KEY = 'wrapped-vault-meta'
+const BIOMETRIC_CRED_KEY = 'biometric-unlock-cred'
 
-/**
- * Android 端把包裹后的保险库元数据再放进 Keystore-backed SecureStorage。
- * 浏览器调试仍使用 IndexedDB，以便开发和自动化测试。
- */
 async function readProtectedMeta() {
   if (!Capacitor.isNativePlatform()) return readVaultMeta()
   const value = await SecureStorage.get(DEVICE_VAULT_KEY)
@@ -37,7 +36,6 @@ async function readProtectedMeta() {
 async function writeProtectedMeta(value: NonNullable<Awaited<ReturnType<typeof readVaultMeta>>>) {
   if (Capacitor.isNativePlatform()) {
     await SecureStorage.set(DEVICE_VAULT_KEY, value as unknown as Record<string, unknown>)
-    // Android 上不在 IndexedDB 留第二份可离线枚举的包裹材料。
     await deleteVaultMeta()
   } else {
     await writeVaultMeta(value)
@@ -50,26 +48,53 @@ async function removeProtectedMeta() {
   }
 }
 
+async function readBiometricPin(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    const val = await SecureStorage.get(BIOMETRIC_CRED_KEY)
+    if (val && typeof val === 'object' && 'pin' in val && typeof (val as { pin: unknown }).pin === 'string') {
+      return (val as { pin: string }).pin
+    }
+  } catch {
+    // 忽略读取异常
+  }
+  return null
+}
+
+async function writeBiometricPin(pin: string): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  await SecureStorage.set(BIOMETRIC_CRED_KEY, { pin })
+}
+
+async function removeBiometricPin(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  await SecureStorage.remove(BIOMETRIC_CRED_KEY).catch(() => false)
+}
+
 function now(): LifecycleClock {
   return { wall: Date.now(), monotonic: performance.now() }
 }
 
 /**
- * 保险库生命周期。DEK 只以不可导出的 CryptoKey 形态存在于 ref 中，
- * 不进 React state —— 避免被 DevTools 的组件树面板顺手读出来。
+ * 保险库生命周期：
+ * - DEK 只以不可导出的 CryptoKey 形态存在于 ref 中
+ * - 支持 Android 生物识别秒进（PIN 保留兜底）
+ * - 支持 runWithExternalActivity，在调起系统文件选择器/生物识别弹窗时避免误卸载主视图丢失回调
  */
 export function useVault() {
   const [status, setStatusState] = useState<VaultStatus>('loading')
   const statusRef = useRef<VaultStatus>('loading')
   const [busy, setBusy] = useState(false)
+  const [biometricAvailable, setBiometricAvailable] = useState(false)
+  const [biometricReady, setBiometricReady] = useState(false)
   const dekRef = useRef<CryptoKey | null>(null)
   const suspensionRef = useRef<SuspensionWindow | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const externalActivityCountRef = useRef(0)
   const documentVisibleRef = useRef(
     typeof document === 'undefined' || document.visibilityState !== 'hidden',
   )
   const appActiveRef = useRef(true)
-  /** 递增计数：PIN 解锁一次 +1，用来触发依赖方重新加载数据。 */
   const [session, setSession] = useState(0)
 
   const setStatus = useCallback((next: VaultStatus) => {
@@ -94,6 +119,8 @@ export function useVault() {
   }, [clearTimer, setStatus])
 
   const suspend = useCallback(() => {
+    // 调起系统文件选择器/生物识别弹窗时允许短暂保活，防止组件树卸载丢失回调
+    if (externalActivityCountRef.current > 0) return
     if (statusRef.current !== 'unlocked' || !dekRef.current) return
     suspensionRef.current = beginSuspension(suspensionRef.current, now())
     setStatus('suspended')
@@ -122,52 +149,97 @@ export function useVault() {
     [],
   )
 
-  const activateDek = useCallback((dek: CryptoKey) => {
-    dekRef.current = dek
-    setSession((n) => n + 1)
-    if (isForeground()) {
-      suspensionRef.current = null
-      setStatus('unlocked')
-    } else {
-      setStatus('unlocked')
-      suspend()
+  const activateDek = useCallback(
+    (dek: CryptoKey) => {
+      dekRef.current = dek
+      setSession((n) => n + 1)
+      if (isForeground() || externalActivityCountRef.current > 0) {
+        suspensionRef.current = null
+        setStatus('unlocked')
+      } else {
+        setStatus('unlocked')
+        suspend()
+      }
+    },
+    [isForeground, setStatus, suspend],
+  )
+
+  const refreshBiometricState = useCallback(async () => {
+    const check = await checkBiometricAvailable()
+    setBiometricAvailable(check.available)
+    if (!check.available) {
+      setBiometricReady(false)
+      return
     }
-  }, [isForeground, setStatus, suspend])
+    const prefs = loadPreferences()
+    const saved = await readBiometricPin()
+    setBiometricReady(prefs.biometricEnabled && Boolean(saved))
+  }, [])
 
   useEffect(() => {
     let alive = true
-    void readProtectedMeta().then((meta) => {
+    void Promise.all([readProtectedMeta(), refreshBiometricState()]).then(([meta]) => {
       if (!alive) return
       setStatus(meta ? 'locked' : 'setup')
     })
     return () => {
       alive = false
     }
-  }, [setStatus])
+  }, [refreshBiometricState, setStatus])
 
-  /** 首次设置 PIN */
-  const setupPin = useCallback(async (pin: string) => {
-    setBusy(true)
+  /** 在调起系统文件选择器、分享或生物识别弹窗期间临时阻止主视图卸载。 */
+  const runWithExternalActivity = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
+    externalActivityCountRef.current += 1
     try {
-      const { meta, dek } = await createVault(pin)
-      await writeProtectedMeta(meta)
-      activateDek(dek)
+      return await fn()
     } finally {
-      setBusy(false)
+      // 给 Android Activity 切回前台留一点缓冲再恢复挂起监听
+      setTimeout(() => {
+        externalActivityCountRef.current = Math.max(0, externalActivityCountRef.current - 1)
+      }, 300)
     }
-  }, [activateDek])
+  }, [])
 
-  /** 解锁。PIN 错误时抛 WrongPinError 由调用方展示提示。 */
-  const unlock = useCallback(async (pin: string) => {
-    setBusy(true)
+  const setupPin = useCallback(
+    async (pin: string) => {
+      setBusy(true)
+      try {
+        const { meta, dek } = await createVault(pin)
+        await writeProtectedMeta(meta)
+        activateDek(dek)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [activateDek],
+  )
+
+  const unlock = useCallback(
+    async (pin: string) => {
+      setBusy(true)
+      try {
+        const meta = await readProtectedMeta()
+        if (!meta) throw new Error('保险库不存在')
+        activateDek(await unlockVault(pin, meta))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [activateDek],
+  )
+
+  /** 仅校验输入 PIN 是否正确，不改变解锁状态。 */
+  const verifyPin = useCallback(async (pin: string): Promise<boolean> => {
+    const meta = await readProtectedMeta()
+    if (!meta) return false
     try {
-      const meta = await readProtectedMeta()
-      if (!meta) throw new Error('保险库不存在')
-      activateDek(await unlockVault(pin, meta))
-    } finally {
-      setBusy(false)
+      await unlockVault(pin, meta)
+      return true
+    } catch (err) {
+      if (err instanceof WrongPinError) return false
+      throw err
     }
-  }, [activateDek])
+  }, [])
 
   const changePin = useCallback(async (oldPin: string, newPin: string) => {
     setBusy(true)
@@ -175,19 +247,73 @@ export function useVault() {
       const meta = await readProtectedMeta()
       if (!meta) throw new Error('保险库不存在')
       await writeProtectedMeta(await rewrapVault(oldPin, newPin, meta))
+      // 如果开启了生物识别，同步更新 Keystore 里保存的凭据
+      if (loadPreferences().biometricEnabled) {
+        const saved = await readBiometricPin()
+        if (saved) await writeBiometricPin(newPin)
+      }
     } finally {
       setBusy(false)
     }
   }, [])
 
-  /** 忘记 PIN 的唯一出路：销毁设备绑定元数据与整个数据库。 */
+  const enableBiometric = useCallback(
+    async (currentPin: string) => {
+      const ok = await verifyPin(currentPin)
+      if (!ok) throw new WrongPinError()
+      const verified = await runWithExternalActivity(() =>
+        promptBiometric('开启生物识别解锁', '验证后即可使用指纹或面容秒开卡包'),
+      )
+      if (!verified) throw new Error('生物识别验证未通过')
+      await writeBiometricPin(currentPin)
+      savePreferences({ biometricEnabled: true })
+      setBiometricReady(true)
+    },
+    [runWithExternalActivity, verifyPin],
+  )
+
+  const disableBiometric = useCallback(async () => {
+    await removeBiometricPin()
+    savePreferences({ biometricEnabled: false })
+    setBiometricReady(false)
+  }, [])
+
+  const unlockWithBiometric = useCallback(async (): Promise<boolean> => {
+    if (!biometricReady) return false
+    const verified = await runWithExternalActivity(() =>
+      promptBiometric('解锁卡包', '验证指纹或面容以查看卡片'),
+    )
+    if (!verified) return false
+    const savedPin = await readBiometricPin()
+    if (!savedPin) {
+      setBiometricReady(false)
+      return false
+    }
+    setBusy(true)
+    try {
+      const meta = await readProtectedMeta()
+      if (!meta) return false
+      activateDek(await unlockVault(savedPin, meta))
+      return true
+    } catch {
+      // 凭据已失效时自动关闭，由 PIN 兜底
+      await disableBiometric()
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }, [activateDek, biometricReady, disableBiometric, runWithExternalActivity])
+
   const resetAll = useCallback(async () => {
     setBusy(true)
     try {
       clearTimer()
       suspensionRef.current = null
+      await removeBiometricPin()
       await removeProtectedMeta()
       await destroyEverything()
+      savePreferences({ biometricEnabled: false })
+      setBiometricReady(false)
       dekRef.current = null
       setStatus('setup')
     } finally {
@@ -195,7 +321,6 @@ export function useVault() {
     }
   }, [clearTimer, setStatus])
 
-  // 两套生命周期信号可能重复触发；只有全部恢复前台后才允许恢复保险库。
   useEffect(() => {
     const maybeResume = () => {
       if (documentVisibleRef.current && appActiveRef.current) resume()
@@ -226,12 +351,18 @@ export function useVault() {
     status,
     busy,
     session,
-    /** 仅在 status === 'unlocked' 时暴露 DEK。 */
+    biometricAvailable,
+    biometricReady,
     getDek: () => (statusRef.current === 'unlocked' ? dekRef.current : null),
     setupPin,
     unlock,
+    verifyPin,
     lock: hardLock,
     changePin,
+    enableBiometric,
+    disableBiometric,
+    unlockWithBiometric,
+    runWithExternalActivity,
     resetAll,
   }
 }

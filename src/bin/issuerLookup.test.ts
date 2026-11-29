@@ -73,4 +73,22 @@ describe('境外发卡行联网识别', () => {
     expect(result.status).toBe('unavailable')
     expect('message' in result && result.message).toContain('手动填写')
   })
+
+  it('将联网识别到的知名英文行名自动映射到内置 BankKey', async () => {
+    const transport: IssuerLookupTransport = vi.fn(async () => ({
+      status: 200,
+      data: {
+        scheme: 'visa',
+        type: 'credit',
+        country: { name: 'Hong Kong' },
+        bank: { name: 'HSBC HONG KONG' },
+      },
+    }))
+    const res = await lookupIssuer('4568960012345678', transport)
+    expect(res).toMatchObject({
+      status: 'found',
+      bankKey: 'hsbc',
+      bankName: '汇丰银行',
+    })
+  })
 })

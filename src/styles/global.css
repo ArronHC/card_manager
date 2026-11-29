@@ -74,6 +74,33 @@ textarea::placeholder {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: #000000;
+}
+
+.vault-shell {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vault-stage {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  transform-origin: 50% 0%;
+  will-change: transform, opacity;
+}
+
+.vault-stage__view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* 屏幕阅读器专用 */

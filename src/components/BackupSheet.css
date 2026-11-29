@@ -1,0 +1,137 @@
+.backup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.backup__summary,
+.backup__file-card,
+.backup__preview {
+  padding: 14px 16px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.backup__summary-title,
+.backup__file-name {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.backup__summary-desc,
+.backup__file-meta,
+.backup__preview-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.backup__reselect {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.backup__stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-2);
+  text-align: center;
+}
+
+.backup__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 4px;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.backup__stat-num {
+  font-size: 20px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.backup__stat-num--ok {
+  color: var(--success);
+}
+
+.backup__stat-num--warn {
+  color: var(--warning);
+}
+
+.backup__stat-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.backup__preview-note {
+  margin-top: 10px;
+}
+
+.backup__strategies {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.backup__strategy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  text-align: left;
+}
+
+.backup__strategy strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.backup__strategy span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.backup__strategy--active {
+  background: rgba(10, 132, 255, 0.14);
+  border-color: rgba(10, 132, 255, 0.5);
+}
+
+.backup__strategy--danger {
+  background: rgba(255, 69, 58, 0.12);
+  border-color: rgba(255, 69, 58, 0.45);
+}
+
+.backup__error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--danger);
+}
+
+.backup__primary {
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: var(--r-md);
+  background: var(--accent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: var(--sp-1);
+}
+
+.backup__primary:disabled {
+  opacity: 0.45;
+}
+
+.backup__primary--danger {
+  background: var(--danger);
+}

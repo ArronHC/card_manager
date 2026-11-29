@@ -57,12 +57,19 @@ describe('BIN 最长前缀匹配', () => {
   })
 
   it('优先匹配更长的前缀而不是短前缀', () => {
-    // '103' 是农行短前缀；'1030000...' 应命中它
-    expect(lookupBin('1030000000000000')?.bank).toBe('abc')
-    // 但 6 位前缀存在时不应被 3 位前缀抢走
-    const long = lookupBin('4391880000000000')
-    expect(long?.bank).toBe('cmb')
-    expect(long?.prefix).toHaveLength(6)
+    // 622760 默认命中中行，但 8 位特例 62276001 命中北京银行
+    const boc = lookupBin('6227609900000000')
+    expect(boc?.bank).toBe('boc')
+    expect(boc?.prefix).toHaveLength(6)
+
+    const bob = lookupBin('6227600100000000')
+    expect(bob?.bank).toBe('bob')
+    expect(bob?.prefix).toHaveLength(8)
+  })
+
+  it('不误杀过短前缀（如 103 / 9111）', () => {
+    expect(lookupBin('1039990000000000')).toBeUndefined()
+    expect(lookupBin('9111990000000000')).toBeUndefined()
   })
 
   it('未收录的前缀返回 undefined', () => {

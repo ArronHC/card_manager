@@ -1,41 +1,64 @@
 import type { Transition } from 'motion/react'
 
 /**
- * 统一的动效常量。交互层一律用弹簧而非缓动曲线 —— 这是 Apple 手感的关键：
- * 动画随时可被打断并从当前速度接续，而不是走完固定时长。
+ * Apple Wallet 风格动效常量：
+ * 快起慢收、临界阻尼、零廉价弹跳，所有动画严格运行在 GPU transform/opacity 上。
  */
 
-/** 主交互：卡片展开、sheet 弹出 */
+/** Apple 原生感缓动曲线（用于纯位移、景深缩放与遮罩渐隐） */
+export const EASE_APPLE = [0.22, 1, 0.36, 1] as const
+
+/** 底部 Sheet / 主抽屉：临界阻尼，沉稳克制零晃动 */
 export const SPRING: Transition = {
   type: 'spring',
-  stiffness: 380,
-  damping: 32,
+  stiffness: 420,
+  damping: 42,
+  mass: 0.95,
+}
+
+/** 底层页面景深后退（Sheet 打开时主视图微缩退后） */
+export const TRANSITION_DEPTH: Transition = {
+  duration: 0.36,
+  ease: EASE_APPLE,
+}
+
+/** 卡片原位抽出进入详情：顺滑、有力、零过冲 */
+export const SPRING_CARD_EXTRACT: Transition = {
+  type: 'spring',
+  stiffness: 340,
+  damping: 35,
   mass: 0.9,
 }
 
-/** 轻快：按压、小元素进出 */
+/** 3D 翻面：偏重实体卡质感，稳定流畅 */
+export const SPRING_FLIP: Transition = {
+  type: 'spring',
+  stiffness: 230,
+  damping: 28,
+  mass: 1.05,
+}
+
+/** 卡面轻触微倾：柔和跟手、松手自然归位 */
+export const SPRING_TILT: Transition = {
+  type: 'spring',
+  stiffness: 320,
+  damping: 26,
+  mass: 0.55,
+}
+
+/** 按压、胶囊高亮、小元素反馈 */
 export const SPRING_SNAPPY: Transition = {
   type: 'spring',
   stiffness: 520,
-  damping: 36,
+  damping: 38,
   mass: 0.6,
 }
 
-/** 柔和：大位移、卡片散开 */
-export const SPRING_SOFT: Transition = {
-  type: 'spring',
-  stiffness: 240,
-  damping: 30,
-  mass: 1,
+/** 列表/卡片错落入场 */
+export const TRANSITION_STAGGER: Transition = {
+  duration: 0.32,
+  ease: EASE_APPLE,
 }
 
-/** 3D 翻面需要更重的质感，翻太快会看不清 */
-export const SPRING_FLIP: Transition = {
-  type: 'spring',
-  stiffness: 220,
-  damping: 26,
-  mass: 1.1,
-}
-
-/** reduced-motion 下的降级：极短淡入，不做位移 */
+/** reduced-motion 降级 */
 export const REDUCED: Transition = { duration: 0.12, ease: 'easeOut' }

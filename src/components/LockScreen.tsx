@@ -13,14 +13,18 @@ type Mode = 'setup' | 'confirm' | 'unlock'
 export function LockScreen({
   mode,
   busy,
+  biometricReady = false,
   onSetup,
   onUnlock,
+  onUnlockBiometric,
   onReset,
 }: {
   mode: 'setup' | 'locked'
   busy: boolean
+  biometricReady?: boolean
   onSetup: (pin: string) => Promise<void>
   onUnlock: (pin: string) => Promise<void>
+  onUnlockBiometric?: () => Promise<boolean>
   onReset: () => Promise<void>
 }) {
   const reduced = useReducedMotion()
@@ -41,12 +45,27 @@ export function LockScreen({
     setPin('')
   }, [])
 
+  const autoPromptedRef = useRef(false)
+
   useEffect(() => {
     setStage(mode === 'setup' ? 'setup' : 'unlock')
     resetPin()
     setFirstPin('')
     setError('')
+    autoPromptedRef.current = false
   }, [mode, resetPin])
+
+  // 开启生物识别后进入锁屏自动弹一次系统验证，实现秒进；取消后可继续输 PIN
+  useEffect(() => {
+    if (mode !== 'locked' || !biometricReady || !onUnlockBiometric || autoPromptedRef.current) {
+      return
+    }
+    autoPromptedRef.current = true
+    const timer = window.setTimeout(() => {
+      void onUnlockBiometric()
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [mode, biometricReady, onUnlockBiometric])
 
   const fail = useCallback(
     (message: string) => {
@@ -207,7 +226,30 @@ export function LockScreen({
             {d}
           </motion.button>
         ))}
-        <span />
+        {stage === 'unlock' && biometricReady && onUnlockBiometric ? (
+          <motion.button
+            className="pin-key pin-key--plain"
+            onClick={() => {
+              tapLight()
+              void onUnlockBiometric()
+            }}
+            disabled={busy}
+            whileTap={reduced ? undefined : { scale: 0.92 }}
+            transition={SPRING_SNAPPY}
+            aria-label="使用指纹或面容解锁"
+          >
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M7 11a5 5 0 0 1 10 0v2.5M9.5 11.5a2.5 2.5 0 0 1 5 0v4a4 4 0 0 1-.8 2.4M12 12v5.5M5 10.5A7 7 0 0 1 19 10.5M6.2 15.5c.4 1.5 1 2.7 2 3.8"
+                stroke="var(--accent)"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+              />
+            </svg>
+          </motion.button>
+        ) : (
+          <span />
+        )}
         <motion.button
           className="pin-key"
           onClick={() => press('0')}
