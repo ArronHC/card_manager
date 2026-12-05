@@ -160,7 +160,7 @@ export function SettingsSheet({
         </section>
 
         <section className="settings__about">
-          <div>卡包 v1.3.0</div>
+          <div>卡包 v1.4.0</div>
           <p>
             纯本机 AES-GCM-256 加密存储，无账号、无云端同步；卡号、持卡人、CVV 与备注均由本机密钥独立密封。
           </p>
