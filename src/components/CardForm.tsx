@@ -8,6 +8,7 @@ import {
 } from '../bin/detect'
 import { lookupIssuer } from '../bin/issuerLookup'
 import { CARD_TYPE_LABEL, EMPTY_SECRET, type Card, type CardDraft, type CardType } from '../data/types'
+import type { CardScanPatch, ScanSide } from '../scan/types'
 import { tapLight } from '../ui/haptics'
 import { BankGlyph } from './BankGlyph'
 import { BankPickerSheet } from './BankPickerSheet'
@@ -72,6 +73,8 @@ export function CardForm({
   editing,
   knownTags,
   onlineBinLookup = true,
+  scanPatch = null,
+  onRequestScan,
   onClose,
   onSubmit,
 }: {
@@ -80,6 +83,10 @@ export function CardForm({
   editing: Card | null
   knownTags: string[]
   onlineBinLookup?: boolean
+  /** 拍照入卡识别结果回填（通过递增 token 触发一次合并） */
+  scanPatch?: { token: number; patch: CardScanPatch } | null
+  /** 在表单内触发拍照/相册识别 */
+  onRequestScan?: (side: ScanSide) => void
   onClose: () => void
   onSubmit: (draft: CardDraft) => Promise<void>
 }) {
@@ -96,9 +103,18 @@ export function CardForm({
   const lookupSequence = useRef(0)
   const automaticIin = useRef('')
   const lastAutoBankRef = useRef<string>('')
+  const appliedScanTokenRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      // 关闭表单时立即清空内存中的上一次草稿，避免下次打开首帧残留旧卡号并降低敏感明文驻留时间
+      setDraft(emptyDraft())
+      lastAutoBankRef.current = ''
+      automaticIin.current = ''
+      setIssuerHint('')
+      setIssuerLoading(false)
+      return
+    }
     const next = editing ? draftFrom(editing) : emptyDraft()
     setDraft(next)
     initialSnapshotRef.current = serializeDraft(next)
@@ -121,12 +137,54 @@ export function CardForm({
     lookupSequence.current += 1
   }, [open, editing])
 
+  // 将拍照入卡识别结果合并进当前表单（支持新建直入与表单内增量补扫）
+  useEffect(() => {
+    if (!open || !scanPatch) return
+    if (appliedScanTokenRef.current === scanPatch.token) return
+    appliedScanTokenRef.current = scanPatch.token
+
+    const { patch } = scanPatch
+    setDraft((prev) => {
+      const nextCardType = patch.cardType ?? prev.cardType
+      const nextNumber = patch.fullNumber ?? prev.secret.fullNumber
+      const nextBankKey =
+        patch.bankKey && patch.bankKey !== 'unknown' ? patch.bankKey : prev.bankKey
+      const nextBankName =
+        patch.bankName ??
+        (patch.bankKey && patch.bankKey !== 'unknown'
+          ? bankTheme(patch.bankKey).short
+          : prev.bankName)
+      return {
+        ...prev,
+        nickname: patch.nickname ? (prev.nickname.trim() ? prev.nickname : patch.nickname) : prev.nickname,
+        bankKey: nextBankKey,
+        bankName: nextBankName,
+        cardType: nextCardType,
+        secret: {
+          ...prev.secret,
+          fullNumber: nextNumber,
+          holder: patch.holder ?? prev.secret.holder,
+          expiry: patch.expiry ?? prev.secret.expiry,
+          cvv: patch.cvv ?? prev.secret.cvv,
+          note: patch.note ?? prev.secret.note,
+        },
+      }
+    })
+    if (patch.bankName && (!patch.bankKey || patch.bankKey === 'unknown')) {
+      setBankLocked(true)
+    } else if (patch.fullNumber) {
+      setBankLocked(false)
+      automaticIin.current = ''
+    }
+  }, [open, scanPatch])
+
   const digits = normalizeDigits(draft.secret.fullNumber)
   const detection = useMemo(() => detectCard(digits), [digits])
 
   // 输入卡号时自动套用本地识别到的发卡行与卡类型；删改后未命中时自动清理旧识别残留。
+  // 证件卡绝不走银行 BIN 自动覆盖。
   useEffect(() => {
-    if (!open || bankLocked) return
+    if (!open || bankLocked || draft.cardType === 'id') return
     if (detection.bank !== 'unknown') {
       const theme = bankTheme(detection.bank)
       setIssuerHint('')
@@ -134,6 +192,7 @@ export function CardForm({
       automaticIin.current = digits.slice(0, 8)
       lastAutoBankRef.current = detection.bank
       setDraft((prev) => {
+        if (prev.cardType === 'id') return prev
         if (prev.bankKey === detection.bank && prev.bankName === theme.short) return prev
         return {
           ...prev,
@@ -151,14 +210,15 @@ export function CardForm({
         bankName: '',
       }))
     }
-  }, [detection.bank, detection.kind, bankLocked, digits, open])
+  }, [detection.bank, detection.kind, bankLocked, digits, draft.cardType, open])
 
   // 本地 BIN 表未命中时，若开启了联网识别，触发混合联网查询（国内公开接口 + Binlist）
+  // 证件卡绝不联网查询，避免将身份证/证件号前缀发往外部 BIN 接口。
   useEffect(() => {
     const iin = digits.slice(0, 8)
-    if (!open || bankLocked || detection.bank !== 'unknown' || iin.length < 8) {
+    if (!open || bankLocked || draft.cardType === 'id' || detection.bank !== 'unknown' || iin.length < 8) {
       setIssuerLoading(false)
-      if (iin.length < 8) setIssuerHint('')
+      if (iin.length < 8 || draft.cardType === 'id') setIssuerHint('')
       return
     }
     if (!onlineBinLookup) {
@@ -200,7 +260,7 @@ export function CardForm({
       window.clearTimeout(timer)
       if (sequence === lookupSequence.current) lookupSequence.current += 1
     }
-  }, [bankLocked, detection.bank, digits, draft.bankName, onlineBinLookup, open])
+  }, [bankLocked, detection.bank, digits, draft.bankName, draft.cardType, onlineBinLookup, open])
 
   const set = <K extends keyof CardDraft>(key: K, value: CardDraft[K]) =>
     setDraft((prev) => ({ ...prev, [key]: value }))
@@ -270,7 +330,11 @@ export function CardForm({
     onClose()
   }
 
-  const canSave = digits.length >= 6 && draft.nickname.trim().length > 0
+  const isIdCard = draft.cardType === 'id'
+  const cleanIdValue = draft.secret.fullNumber.trim().toUpperCase()
+  const canSave =
+    (isIdCard ? cleanIdValue.replace(/\s+/g, '').length >= 6 : digits.length >= 6) &&
+    draft.nickname.trim().length > 0
 
   const submit = async () => {
     if (!canSave || saving) return
@@ -281,7 +345,9 @@ export function CardForm({
         bankName: draft.bankName.trim() || bankTheme(draft.bankKey).short,
         secret: {
           ...draft.secret,
-          fullNumber: formatCardNumber(digits, detection.network),
+          fullNumber: isIdCard
+            ? cleanIdValue
+            : formatCardNumber(digits, detection.network),
         },
       })
       setConfirmDiscard(false)
@@ -393,14 +459,40 @@ export function CardForm({
           </div>
         </div>
 
+        {onRequestScan && (
+          <div className="form__scan-bar">
+            <button
+              type="button"
+              className="form__scan-btn form__scan-btn--primary"
+              onClick={() => {
+                tapLight()
+                onRequestScan(draft.cardType === 'id' ? 'id' : 'front')
+              }}
+            >
+              <FormScanIcon />
+              <span>拍照 / 相册识别填入</span>
+            </button>
+            <button
+              type="button"
+              className="form__scan-btn"
+              onClick={() => {
+                tapLight()
+                onRequestScan('back')
+              }}
+            >
+              <span>扫背面 CVV</span>
+            </button>
+          </div>
+        )}
+
         <label className="field">
-          <span className="field__label">卡号</span>
+          <span className="field__label">{isIdCard ? '证件号 / 卡号' : '卡号'}</span>
           <input
             className="field__control field__control--mono"
-            inputMode="numeric"
+            inputMode={isIdCard ? 'text' : 'numeric'}
             autoComplete="off"
-            placeholder="6225 8801 2345 6789"
-            value={formatCardNumber(digits, detection.network)}
+            placeholder={isIdCard ? '输入证件号或卡号' : '6225 8801 2345 6789'}
+            value={isIdCard ? draft.secret.fullNumber : formatCardNumber(digits, detection.network)}
             onChange={(e) => changeCardNumber(e.target.value)}
           />
           <span
@@ -654,5 +746,19 @@ export function CardForm({
         }}
       />
     </>
+  )
+}
+
+function FormScanIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <rect x="7.2" y="9.2" width="9.6" height="5.6" rx="1.3" stroke="currentColor" strokeWidth="1.7" />
+    </svg>
   )
 }

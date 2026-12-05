@@ -152,16 +152,17 @@ export async function loadCards(dek: CryptoKey): Promise<Card[]> {
 
 function payloadFromDraft(draft: CardDraft): StoredSecret {
   const digits = normalizeDigits(draft.secret.fullNumber)
+  const compact = draft.secret.fullNumber.replace(/\s+/g, '').toUpperCase()
   const detection = detectCard(digits)
   return {
     payloadVersion: CURRENT_CARD_PAYLOAD_VERSION,
     nickname: draft.nickname.trim(),
     bankKey: draft.bankKey,
     bankName: draft.bankName,
-    network: detection.network,
+    network: draft.cardType === 'id' ? 'unknown' : detection.network,
     cardType: draft.cardType,
-    last4: digits.slice(-4),
-    bin: detection.bin,
+    last4: draft.cardType === 'id' ? compact.slice(-4) : digits.slice(-4),
+    bin: draft.cardType === 'id' ? '' : detection.bin,
     tags: dedupeTags(draft.tags),
     colorOverride: draft.colorOverride,
     ...draft.secret,

@@ -134,12 +134,19 @@ export function CardFace({
   const theme = bankTheme(bankKey)
   const fg = colorOverride ? '#ffffff' : theme.foreground
   const digits = normalizeDigits(fullNumber ?? '')
+  const rawCompact = (fullNumber ?? '').replace(/\s+/g, '').toUpperCase()
+  const isAlnumId = cardType === 'id' && /[A-Z]/.test(rawCompact)
 
-  const numberText = digits
+  const numberText = isAlnumId
     ? revealed
-      ? formatCardNumber(digits, network)
-      : maskCardNumber(digits, network)
-    : maskCardNumber('•'.repeat(12) + (last4 || '••••'), network)
+      ? rawCompact
+      : `${'•'.repeat(Math.max(0, rawCompact.length - 4))}${rawCompact.slice(-4)}`
+    : digits
+      ? revealed
+        ? formatCardNumber(digits, network)
+        : maskCardNumber(digits, network)
+      : maskCardNumber('•'.repeat(12) + (last4 || '••••'), network)
+  const copyNumberValue = isAlnumId ? rawCompact : digits
 
   const networkLabel = NETWORK_LABEL[network]
   const copy = revealed ? onCopyField : undefined
@@ -177,7 +184,7 @@ export function CardFace({
           <CopyableText
             className={`card-face__number card-face__number--back${revealed ? ' selectable' : ''}`}
             label="卡号"
-            value={digits}
+            value={copyNumberValue}
             display={numberText}
             onCopy={copy}
             ariaLabel={revealed ? '完整卡号' : '卡号已遮码'}
@@ -258,7 +265,7 @@ export function CardFace({
         <CopyableText
           className={`card-face__number${revealed ? ' selectable' : ''}`}
           label="卡号"
-          value={digits}
+          value={copyNumberValue}
           display={numberText}
           onCopy={copy}
           ariaLabel={revealed ? '完整卡号' : '卡号已遮码'}

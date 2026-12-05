@@ -6,6 +6,7 @@ import { BackupSheet, type BackupMode } from './components/BackupSheet'
 import { CardDetail, type CardOriginRect } from './components/CardDetail'
 import { CardForm } from './components/CardForm'
 import { CardListView } from './components/CardListView'
+import { CardScanSheet } from './components/CardScanSheet'
 import { ChangePinSheet } from './components/ChangePinSheet'
 import { LockScreen } from './components/LockScreen'
 import { ReorderSheet } from './components/ReorderSheet'
@@ -18,6 +19,7 @@ import type { Card, CardDraft } from './data/types'
 import { useCards } from './hooks/useCards'
 import { useVault } from './hooks/useVault'
 import { applyScreenSecurity } from './native/bridge'
+import type { CardScanPatch, ScanSide } from './scan/types'
 import { notifySuccess } from './ui/haptics'
 import { EASE_APPLE, REDUCED, TRANSITION_DEPTH } from './ui/motion'
 
@@ -55,6 +57,9 @@ function UnlockedVault({
   const [detailOrigin, setDetailOrigin] = useState<CardOriginRect | null>(null)
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [scanOpen, setScanOpen] = useState(false)
+  const [scanSide, setScanSide] = useState<ScanSide>('front')
+  const [scanPatch, setScanPatch] = useState<{ token: number; patch: CardScanPatch } | null>(null)
   const [reorderOpen, setReorderOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pinSheetMode, setPinSheetMode] = useState<'change' | 'verify-biometric' | null>(null)
@@ -67,6 +72,7 @@ function UnlockedVault({
 
   const anySheetOpen =
     formOpen ||
+    scanOpen ||
     reorderOpen ||
     settingsOpen ||
     pinSheetMode !== null ||
@@ -75,7 +81,9 @@ function UnlockedVault({
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     const sub = CapApp.addListener('backButton', () => {
-      if (pinSheetMode) {
+      if (scanOpen) {
+        setScanOpen(false)
+      } else if (pinSheetMode) {
         setPinSheetMode(null)
       } else if (backupMode) {
         setBackupMode(null)
@@ -95,7 +103,7 @@ function UnlockedVault({
     return () => {
       void sub.then((s) => s.remove())
     }
-  }, [pinSheetMode, backupMode, settingsOpen, reorderOpen, formOpen, detailId])
+  }, [scanOpen, pinSheetMode, backupMode, settingsOpen, reorderOpen, formOpen, detailId])
 
   const openDetail = (card: Card, origin?: CardOriginRect) => {
     setDetailOrigin(origin ?? null)
@@ -226,9 +234,15 @@ function UnlockedVault({
         )}
 
         <AddButton
-          onClick={() => {
+          onManual={() => {
             setEditingId(null)
+            setScanPatch(null)
             setFormOpen(true)
+          }}
+          onScan={() => {
+            setEditingId(null)
+            setScanSide('front')
+            setScanOpen(true)
           }}
         />
       </motion.div>
@@ -241,6 +255,7 @@ function UnlockedVault({
         onClose={() => setDetailId(null)}
         onEdit={(card) => {
           setEditingId(card.id)
+          setScanPatch(null)
           setFormOpen(true)
         }}
         onDelete={deleteCard}
@@ -252,11 +267,30 @@ function UnlockedVault({
         editing={editing}
         knownTags={cards.allTags}
         onlineBinLookup={prefs.onlineBinLookup}
+        scanPatch={scanPatch}
+        onRequestScan={(side) => {
+          setScanSide(side)
+          setScanOpen(true)
+        }}
         onClose={() => {
           setFormOpen(false)
           setEditingId(null)
+          setScanPatch(null)
         }}
         onSubmit={submitCard}
+      />
+
+      <CardScanSheet
+        open={scanOpen}
+        initialSide={scanSide}
+        screenSecurity={prefs.screenSecurity}
+        onRunExternal={onRunExternal}
+        onClose={() => setScanOpen(false)}
+        onApply={(patch) => {
+          setScanPatch({ token: Date.now(), patch })
+          setFormOpen(true)
+          toast('已填入识别结果，请核对后保存')
+        }}
       />
 
       <ReorderSheet

@@ -1,9 +1,12 @@
 package com.cardmanager.app;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.WindowManager;
 
@@ -14,6 +17,11 @@ import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.FragmentActivity;
 
+import com.cardmanager.app.scan.CardImageProcessor;
+import com.cardmanager.app.scan.CardOcrEngine;
+import com.cardmanager.app.scan.CardQuad;
+import com.cardmanager.app.scan.CardQuadDetector;
+import com.cardmanager.app.scan.CardScanActivity;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -21,12 +29,17 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONArray;
+
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 卡包专属 Android 原生插件：
@@ -37,6 +50,8 @@ import java.util.concurrent.Executor;
 @CapacitorPlugin(name = "CardManagerNative")
 public class CardManagerNativePlugin extends Plugin {
     private String pendingBackupContent;
+    private final ExecutorService scanExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicReference<PluginCall> pendingScanPicker = new AtomicReference<>();
 
     @PluginMethod
     public void setScreenSecurity(PluginCall call) {
@@ -246,5 +261,200 @@ public class CardManagerNativePlugin extends Plugin {
         } catch (Exception ignored) {
         }
         return "backup.cmvault";
+    }
+
+    @PluginMethod
+    public void startCardCameraScan(PluginCall call) {
+        if (!reserveScanPicker(call)) return;
+        Intent intent = new Intent(getContext(), CardScanActivity.class)
+                .putExtra(CardScanActivity.EXTRA_SIDE, scanSide(call))
+                .putExtra(CardScanActivity.EXTRA_SECURE, Boolean.TRUE.equals(call.getBoolean("screenSecurity", false)))
+                .putExtra(CardScanActivity.EXTRA_AUTO_CAPTURE, Boolean.TRUE.equals(call.getBoolean("autoCapture", false)));
+        try {
+            startActivityForResult(call, intent, "handleCameraScanResult");
+        } catch (RuntimeException e) {
+            pendingScanPicker.compareAndSet(call, null);
+            resolveScanFlag(call, "fallbackToGallery");
+        }
+    }
+
+    @ActivityCallback
+    private void handleCameraScanResult(PluginCall restoredCall, ActivityResult result) {
+        PluginCall call = finishScanPicker(restoredCall);
+        Intent data = result.getData();
+        String session = data == null ? null : data.getStringExtra(CardScanActivity.EXTRA_SESSION_ID);
+        CardImageProcessor images = new CardImageProcessor(getContext());
+        if (call == null) {
+            if (session != null) scanExecutor.execute(() -> images.discard(session));
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || data == null) {
+            if (session != null) scanExecutor.execute(() -> images.discard(session));
+            resolveScanFlag(call, "cancelled");
+            return;
+        }
+        if (data.getBooleanExtra(CardScanActivity.EXTRA_FALLBACK, false)) {
+            resolveScanFlag(call, "fallbackToGallery");
+            return;
+        }
+        scanExecutor.execute(() -> {
+            Bitmap image = null;
+            try {
+                image = images.readSession(session);
+                JSONArray quad = new JSONArray(data.getStringExtra(CardScanActivity.EXTRA_QUAD));
+                call.resolve(scanCaptureResponse(session, image, quad,
+                        data.getBooleanExtra(CardScanActivity.EXTRA_QUAD_DETECTED, false), scanSide(call), "camera"));
+            } catch (Exception e) {
+                if (session != null) images.discard(session);
+                resolveScanError(call, "无法读取扫描照片，请重新拍摄");
+            } finally {
+                if (image != null) image.recycle();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void pickCardScanImage(PluginCall call) {
+        if (!reserveScanPicker(call)) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*");
+        try {
+            try {
+                startActivityForResult(call, intent, "handleCardImageResult");
+            } catch (ActivityNotFoundException e) {
+                intent.setAction(Intent.ACTION_GET_CONTENT);
+                startActivityForResult(call, intent, "handleCardImageResult");
+            }
+        } catch (RuntimeException e) {
+            pendingScanPicker.compareAndSet(call, null);
+            resolveScanError(call, "无法打开系统图片选择器");
+        }
+    }
+
+    @ActivityCallback
+    private void handleCardImageResult(PluginCall restoredCall, ActivityResult result) {
+        PluginCall call = finishScanPicker(restoredCall);
+        if (call == null) return;
+        Intent data = result.getData();
+        Uri uri = data == null ? null : data.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
+            resolveScanFlag(call, "cancelled");
+            return;
+        }
+
+        scanExecutor.execute(() -> {
+            CardImageProcessor images = new CardImageProcessor(getContext());
+            String session = null;
+            Bitmap image = null;
+            try {
+                image = images.readGallery(getContext().getContentResolver(), uri);
+                session = images.createSession();
+                images.store(session, image);
+                CardQuadDetector.Result detection = new CardQuadDetector().detect(image);
+                call.resolve(scanCaptureResponse(session, image, detection.quad.toJson(),
+                        detection.detected, scanSide(call), "gallery"));
+            } catch (Exception e) {
+                if (session != null) images.discard(session);
+                resolveScanError(call, "无法读取所选图片，请选择其他图片");
+            } finally {
+                if (image != null) image.recycle();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void recognizeCardScan(PluginCall call) {
+        String session = call.getString("sessionId");
+        boolean keep = Boolean.TRUE.equals(call.getBoolean("keepSession", false));
+        scanExecutor.execute(() -> {
+            long start = SystemClock.elapsedRealtime();
+            CardImageProcessor images = new CardImageProcessor(getContext());
+            Bitmap image = null;
+            Bitmap corrected = null;
+            JSObject result = null;
+            try {
+                if (session == null) throw new IllegalArgumentException("Missing scan session ID");
+                CardQuad quad = CardQuad.fromJson(call.getArray("quad"));
+                image = images.readSession(session);
+                corrected = CardImageProcessor.rectify(image, quad, call.getInt("rotation", 0));
+                CardOcrEngine.Result recognition = new CardOcrEngine().recognize(corrected, scanSide(call));
+                JSObject response = new JSObject();
+                response.put("lines", recognition.linesJson());
+                response.put("fullText", recognition.fullText());
+                response.put("durationMs", SystemClock.elapsedRealtime() - start);
+                result = response;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+                // Resolve the scan error after releasing all temporary image data.
+            } finally {
+                if (corrected != null) corrected.recycle();
+                if (image != null) image.recycle();
+                if (!keep && session != null) images.discard(session);
+                images.cleanStale(keep ? session : null);
+            }
+            if (result != null) call.resolve(result);
+            else call.reject("图片识别失败或扫描会话已过期，请重新扫描");
+        });
+    }
+
+    @PluginMethod
+    public void discardCardScan(PluginCall call) {
+        scanExecutor.execute(() -> {
+            String session = call.getString("sessionId");
+            // A malformed ID must never be interpreted as a request to clear the whole cache.
+            boolean valid = session != null || !call.hasOption("sessionId");
+            JSObject result = new JSObject();
+            result.put("cleared", valid && new CardImageProcessor(getContext()).discard(session));
+            call.resolve(result);
+        });
+    }
+
+    private boolean reserveScanPicker(PluginCall call) {
+        if (pendingScanPicker.compareAndSet(null, call)) return true;
+        resolveScanError(call, "已有图片选择操作正在进行");
+        return false;
+    }
+
+    private PluginCall finishScanPicker(PluginCall restoredCall) {
+        PluginCall localCall = pendingScanPicker.getAndSet(null);
+        return localCall != null ? localCall : restoredCall;
+    }
+
+    private static String scanSide(PluginCall call) {
+        return CardScanActivity.normalizeSide(call.getString("side"));
+    }
+
+    private static JSObject scanCaptureResponse(String session, Bitmap image, JSONArray quad,
+                                                boolean detected, String side, String source) throws Exception {
+        JSObject response = new JSObject();
+        response.put("sessionId", session);
+        response.put("imageDataUrl", CardImageProcessor.previewDataUrl(image));
+        response.put("width", image.getWidth());
+        response.put("height", image.getHeight());
+        response.put("quad", quad);
+        response.put("quadDetected", detected);
+        response.put("side", side);
+        response.put("source", source);
+        return response;
+    }
+
+    private static void resolveScanFlag(PluginCall call, String flag) {
+        JSObject response = new JSObject();
+        response.put(flag, true);
+        call.resolve(response);
+    }
+
+    private static void resolveScanError(PluginCall call, String error) {
+        JSObject response = new JSObject();
+        response.put("error", error);
+        call.resolve(response);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        scanExecutor.shutdown();
+        super.handleOnDestroy();
     }
 }

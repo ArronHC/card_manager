@@ -4,7 +4,42 @@
 }
 
 .form__swatches-field {
-  margin-bottom: var(--sp-5);
+  margin-bottom: var(--sp-4);
+}
+
+.form__scan-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+}
+
+.form__scan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.form__scan-btn:active {
+  transform: scale(0.98);
+  background: var(--surface-strong);
+}
+
+.form__scan-btn--primary {
+  flex: 1;
+  color: var(--accent);
+  background: rgba(10, 132, 255, 0.13);
+  border-color: rgba(10, 132, 255, 0.32);
 }
 
 .form__discard-bar {

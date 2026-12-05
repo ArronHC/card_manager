@@ -1,8 +1,9 @@
-import { motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { useEffect, useState } from 'react'
 import type { ViewMode } from '../data/preferences'
 import { CARD_TYPE_LABEL, type CardType } from '../data/types'
 import { tapLight } from '../ui/haptics'
-import { SPRING_SNAPPY } from '../ui/motion'
+import { EASE_APPLE, REDUCED, SPRING_SNAPPY } from '../ui/motion'
 import './TopBar.css'
 
 export function TopBar({
@@ -176,23 +177,144 @@ export function TopBar({
   )
 }
 
-export function AddButton({ onClick }: { onClick: () => void }) {
+export function AddButton({
+  onManual,
+  onScan,
+}: {
+  onManual: () => void
+  onScan: () => void
+}) {
   const reduced = useReducedMotion()
+  const [menuOpen, setMenuOpen] = useState(false)
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [menuOpen])
+
   return (
-    <motion.button
-      className="fab"
-      onClick={() => {
-        tapLight()
-        onClick()
-      }}
-      aria-label="添加卡片"
-      whileTap={reduced ? undefined : { scale: 0.9 }}
-      transition={SPRING_SNAPPY}
-    >
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12 5v14M5 12h14" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
-      </svg>
-    </motion.button>
+    <>
+      <AnimatePresence>
+        {menuOpen && (
+          <motion.div
+            key="fab-scrim"
+            className="fab-menu__scrim"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: EASE_APPLE }}
+            onClick={() => setMenuOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      <div className="fab-cluster">
+        <AnimatePresence>
+          {menuOpen && (
+            <motion.div
+              key="fab-actions"
+              className="fab-menu"
+              role="menu"
+              aria-label="添加卡片方式"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.94 }}
+              animate={reduced ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+              transition={reduced ? REDUCED : SPRING_SNAPPY}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="fab-menu__item fab-menu__item--scan"
+                onClick={() => {
+                  tapLight()
+                  setMenuOpen(false)
+                  onScan()
+                }}
+              >
+                <span className="fab-menu__icon fab-menu__icon--scan">
+                  <ScanQuickIcon />
+                </span>
+                <span className="fab-menu__text">
+                  <span className="fab-menu__title">拍照入卡</span>
+                  <span className="fab-menu__sub">自动框选 · 离线识别</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="fab-menu__item"
+                onClick={() => {
+                  tapLight()
+                  setMenuOpen(false)
+                  onManual()
+                }}
+              >
+                <span className="fab-menu__icon">
+                  <ManualQuickIcon />
+                </span>
+                <span className="fab-menu__text">
+                  <span className="fab-menu__title">手动录入</span>
+                  <span className="fab-menu__sub">输入卡号自动匹配银行</span>
+                </span>
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <motion.button
+          type="button"
+          className={`fab${menuOpen ? ' fab--open' : ''}`}
+          onClick={() => {
+            tapLight()
+            setMenuOpen((v) => !v)
+          }}
+          aria-label={menuOpen ? '关闭添加菜单' : '添加卡片'}
+          aria-expanded={menuOpen}
+          whileTap={reduced ? undefined : { scale: 0.9 }}
+          transition={SPRING_SNAPPY}
+        >
+          <motion.svg
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            animate={{ rotate: menuOpen ? 45 : 0 }}
+            transition={reduced ? REDUCED : SPRING_SNAPPY}
+          >
+            <path d="M12 5v14M5 12h14" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
+          </motion.svg>
+        </motion.button>
+      </div>
+    </>
+  )
+}
+
+function ScanQuickIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <rect x="7" y="9" width="10" height="6" rx="1.4" stroke="currentColor" strokeWidth="1.8" />
+    </svg>
+  )
+}
+
+function ManualQuickIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="3.5" y="5.5" width="17" height="13" rx="2.5" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M3.5 10h17M7.5 14.5h4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
   )
 }
 
